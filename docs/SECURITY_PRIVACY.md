@@ -12,7 +12,7 @@ standing requirement for every prompt.
 | Phishing site relays our challenge | Message names our domain/origin. The server only accepts challenges issued for its configured origin. Users are told to check the domain in the Adena prompt [built/designed] |
 | Session theft | HttpOnly + Secure + `__Host-` cookie; HMAC-hashed at rest; idle and absolute expiry; revocation checked on every request [designed, Prompt 02] |
 | CSRF | SameSite=Lax; Origin check on mutating route handlers; server-action origin check [designed] |
-| Privilege self-escalation | Roles only via realm `GrantRole` signed by an authorised admin; realm rejects self-grant; no off-chain path to create roles [designed, Prompt 04] |
+| Privilege self-escalation | Roles only via the realm grant functions signed by an authorised admin; realm rejects self-grant; no off-chain path to create roles [realm built in Prompt 03, not deployed] |
 | IDOR (reading others' requests) | DAL scopes every query by principal and permission scope; IDs are UUIDs, never trusted alone [req] |
 | Supabase key leakage | No browser client; service-role key server-only (`server-only` import guard); RLS deny-all for anon/authenticated [built/designed] |
 | PII exposure on-chain | Only opaque refs, codes, addresses, commitments on-chain [req] |
@@ -52,7 +52,14 @@ standing requirement for every prompt.
 ## 5. Secrets & configuration [built]
 
 - `.env*` files are git-ignored. Only `.env.example` is committed.
-- Server secrets: `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_TOKEN_PEPPER`. They are never `NEXT_PUBLIC_`.
+- Server secrets: `SUPABASE_SECRET_KEY` (or the legacy `SUPABASE_SERVICE_ROLE_KEY`) and
+  `SESSION_TOKEN_PEPPER`. They are never `NEXT_PUBLIC_`. The browser holds no Supabase key at all.
+- Enforced by tests: security suite test 20 checks three things:
+  - secrets are read only in `server-only` modules;
+  - no client component imports a server module;
+  - no `NEXT_PUBLIC_` variable carries a secret.
+
+  After a build, `npm run check:bundle` scans `.next/static` for secret names and values.
 - `getServerEnv()` validates config with Zod and fails closed when it is missing.
 - Modules that touch secrets import `server-only`, which breaks the build if they are imported into client code.
 
@@ -65,6 +72,10 @@ standing requirement for every prompt.
 
 ## 7. Audit
 
+- [built, Prompt 05] `authentication_events` records sign-in, sign-out, rotation and revocation.
+  `access_audit_logs` records every read of another person's application or document, and every
+  denied attempt. Both are append-only (enforced by a trigger).
+
 - Every request status change writes an off-chain `request_events` row (append-only). Outcome
   changes are also written on-chain.
 - Every role grant or revocation, verification decision and suspension is audited, on-chain where it is privileged.
@@ -72,6 +83,10 @@ standing requirement for every prompt.
 
 ## 8. Testing requirements [req]
 
+- [built, Prompt 05] `src/lib/auth/security.integration.test.ts` covers the 20 required cases
+  (authentication, sessions, scope, escalation, documents, self-verification, role claims,
+  migrations, secret exposure).
+
 - The security core keeps real-key tests: a valid proof passes, and each attack class fails.
 - Prompt 02 adds route-handler tests for the challenge/verify/logout flows, including replay races.
-- Prompt 04 adds Gno tests for every realm authorisation path (self-grant, last-admin removal, non-admin writes).
+- Gno tests for every realm authorisation path (self-grant, last-admin removal, non-admin writes) were added in Prompt 03: docs/GNO_TESTING.md, docs/GNO_SECURITY_REVIEW.md.

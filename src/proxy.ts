@@ -3,7 +3,7 @@ import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 
 /**
  * Optimistic gate for protected portals: a request without a session cookie
- * is redirected to /connect before any rendering happens.
+ * is redirected to /login before any rendering happens.
  *
  * This is NOT the authorisation boundary. A present cookie proves nothing;
  * the PortalGate (pages) and requirePermission (route handlers, server
@@ -15,7 +15,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
   const url = request.nextUrl.clone();
-  url.pathname = "/connect";
+  url.pathname = "/login";
   url.search = "";
   url.searchParams.set("next", request.nextUrl.pathname);
   return NextResponse.redirect(url);
@@ -26,7 +26,6 @@ export const config = {
     "/onboarding/:path*",
     "/student/:path*",
     "/staff/:path*",
-    "/department/:path*",
     "/admin/:path*",
   ],
 };

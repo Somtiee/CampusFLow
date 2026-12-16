@@ -18,7 +18,7 @@ Every account has:
 | Wallet address (PK) | Supabase `wallet_accounts.address`; realm registry key | Unique identity key |
 | Account creation date | `wallet_accounts.created_at`; realm `registered_at` height | First successful sign-in / first on-chain registration |
 | Institutional affiliation status | Derived: `NONE` / `PENDING` / `AFFILIATED` / `REJECTED` | From verification requests + on-chain role |
-| Assigned role | Realm role registry (source of truth); cached in `wallet_roles_cache` | `STUDENT`, `SERVICE_OFFICER`, `DEPARTMENT_ADMIN`, `INSTITUTION_ADMIN` |
+| Assigned role | Realm role registry (source of truth); mirrored in `institutional_memberships` (≤ 60 s, re-read for sensitive operations; ADR-017) | `STUDENT`, `SERVICE_OFFICER`, `DEPARTMENT_ADMIN`, `INSTITUTION_ADMIN` |
 | Verification state | Realm (verified flag) + Supabase `verification_requests` | Personal evidence stays off-chain |
 | Suspension / revocation state | Supabase `wallet_accounts.status` (`ACTIVE`/`SUSPENDED`/`REVOKED`); realm role revocation for privileged roles | Suspension blocks the app; revocation also removes the on-chain role |
 
@@ -55,7 +55,7 @@ deriveAccessState(onChainRole, accountStatus, onboardingStatus):
 | `PENDING_VERIFICATION` | Verification or staff-access request awaiting review | `/onboarding` |
 | `VERIFIED_STUDENT` | Holds on-chain STUDENT role | `/student` |
 | `SERVICE_OFFICER` | Holds on-chain officer role (department-scoped) | `/staff` |
-| `DEPARTMENT_ADMIN` | Holds department admin role | `/department` |
+| `DEPARTMENT_ADMIN` | Holds department admin role | `/staff` (department-scoped tools; ADR-012) |
 | `INSTITUTION_ADMIN` | Holds institution admin role | `/admin` |
 | `SUSPENDED` | Blocked by the institution | `/suspended` |
 
@@ -84,13 +84,16 @@ is never a login method.
 1–2. As above.
 3. Requests staff access: department, position, staff ID, institutional email.
 4. An institution admin (any staff role) or a department admin (SERVICE_OFFICER in their own
-   department only) approves. Their wallet signs `GrantRole(address, role, departmentCode)`.
+   department only) approves. Their wallet signs the realm grant (`GrantServiceOfficer`,
+   `GrantDepartmentAdmin` or `GrantInstitutionAdmin`; see docs/GNO_FUNCTION_REFERENCE.md). The
+   staff wallet must first have registered itself on-chain with `RegisterStaff`.
 5. The realm rejects self-grants and grants outside the granter's reach (`canGrantRole` mirrors this off-chain).
 
 ### Administrator bootstrap
 - The realm's `init()` sets the **initial institution admin** to an address fixed in the realm
   source at deploy time (reviewed in code, visible on-chain), not to "whoever calls first".
-- After that, admins are created only by existing admins through `GrantRole`. The realm prevents
+  Built in Prompt 03 as a chain-bound deployment profile: docs/GNO_IDENTITY_REGISTRY.md §7.
+- After that, admins are created only by existing admins through `GrantInstitutionAdmin`. The realm prevents
   removing the last institution admin.
 - There is no off-chain way to create an admin. The Supabase role cache only mirrors the realm.
 - Recovery when the bootstrap key is lost requires a realm upgrade or governance path, which is

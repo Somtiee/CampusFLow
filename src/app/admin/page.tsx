@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
+import { AdminDashboard } from "@/components/dashboard/admin-dashboard";
+import { portalPrincipal } from "@/lib/auth/portal";
+import { loadAdminDashboard } from "@/lib/dashboard/loaders";
 
-export const metadata: Metadata = { title: "Institution administration" };
+export const metadata: Metadata = { title: "Administration" };
 
-/** Placeholder. Implemented in Prompts 05–09. */
-export default function AdminPage() {
-  return (
-    <section>
-      <h1 className="text-2xl font-semibold tracking-tight">Institution administration</h1>
-    </section>
-  );
+export default async function AdminHomePage() {
+  const principal = await portalPrincipal("admin");
+  if (!principal) return null;
+  return <AdminDashboard data={await loadAdminDashboard(principal)} />;
 }

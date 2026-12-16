@@ -1,61 +1,270 @@
 @import "tailwindcss";
 
 /*
- * CampusFlow design tokens (foundation). The full design system lands in
- * Prompt 03; components should reference these tokens, not raw colours.
+ * CampusFlow design tokens.
+ *
+ * Brand: deep institutional navy, teal/emerald accent, warm-cool neutrals.
+ * Components use the semantic tokens (canvas, surface, ink, line, brand,
+ * accent, status-*) rather than raw palette steps, so the system can evolve
+ * without touching every component. Documented in docs/DESIGN_SYSTEM.md.
+ *
+ * Dark mode is class-based (`class="dark"` on <html>), driven by next-themes
+ * with three choices: Light, Dark, System. The .dark overrides at the bottom
+ * of this file redefine the semantic tokens; palette steps (navy-*, teal-*,
+ * gray-*) stay absolute so that intentionally dark surfaces (hero, admin
+ * shell) look the same in both themes. Palette classes used as "surface"
+ * accents get `dark:` overrides at the component site.
  */
-:root {
-  --background: #f7f8fb;
-  --surface: #ffffff;
-  --foreground: #0f172a;
-  --muted: #5b6478;
-  --border: #e3e7ef;
-  --brand: #3b4fd8;
-  --brand-foreground: #ffffff;
-  --brand-soft: #eef0fd;
-  --success: #12805c;
-  --warning: #a15c07;
-  --danger: #c0262d;
-}
+@custom-variant dark (&:where(.dark, .dark *));
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0d16;
-    --surface: #121726;
-    --foreground: #e8ebf3;
-    --muted: #9aa3b8;
-    --border: #232a3d;
-    --brand: #7b8cff;
-    --brand-foreground: #0a0d16;
-    --brand-soft: #1b2240;
-    --success: #3cc38f;
-    --warning: #e2a447;
-    --danger: #f06a70;
+@theme {
+  /* Typography */
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-display: var(--font-display-serif), ui-serif, Georgia, serif;
+
+  /* Navy (primary) */
+  --color-navy-50: #f2f5fa;
+  --color-navy-100: #e3e9f3;
+  --color-navy-200: #c4d0e4;
+  --color-navy-300: #97abcd;
+  --color-navy-400: #6481b0;
+  --color-navy-500: #405f93;
+  --color-navy-600: #2c4878;
+  --color-navy-700: #1f3762;
+  --color-navy-800: #15284c;
+  --color-navy-900: #0d1d3a;
+  --color-navy-950: #081328;
+
+  /* Teal / emerald (accent) */
+  --color-teal-50: #ebf8f5;
+  --color-teal-100: #cfeee7;
+  --color-teal-200: #9fddd0;
+  --color-teal-300: #66c6b3;
+  --color-teal-400: #33aa95;
+  --color-teal-500: #158f7b;
+  --color-teal-600: #0c7766;
+  --color-teal-700: #0b6053;
+  --color-teal-800: #0c4c43;
+  --color-teal-900: #0b3f38;
+
+  /* Neutrals (slightly cool) */
+  --color-gray-0: #ffffff;
+  --color-gray-25: #fbfcfd;
+  --color-gray-50: #f6f7f9;
+  --color-gray-100: #eef0f3;
+  --color-gray-200: #e3e6eb;
+  --color-gray-300: #cfd4dc;
+  --color-gray-400: #a3abb8;
+  --color-gray-500: #77808f;
+  --color-gray-600: #586171;
+  --color-gray-700: #3f4756;
+  --color-gray-800: #282f3c;
+  --color-gray-900: #141a24;
+
+  /* Semantic surface & text */
+  --color-canvas: var(--color-gray-50);
+  --color-surface: var(--color-gray-0);
+  --color-surface-muted: var(--color-gray-25);
+  --color-surface-sunken: var(--color-gray-100);
+  --color-ink: var(--color-gray-900);
+  --color-ink-secondary: var(--color-gray-600);
+  --color-ink-tertiary: var(--color-gray-500);
+  --color-ink-inverse: #ffffff;
+  --color-line: var(--color-gray-200);
+  --color-line-strong: var(--color-gray-300);
+  --color-brand: var(--color-navy-900);
+  --color-brand-hover: var(--color-navy-800);
+  --color-brand-soft: var(--color-navy-50);
+  --color-accent: var(--color-teal-600);
+  --color-accent-hover: var(--color-teal-700);
+  --color-accent-soft: var(--color-teal-50);
+  --color-focus: var(--color-teal-500);
+
+  /* Status: text / soft background / border */
+  --color-info: #1f5fbf;
+  --color-info-soft: #edf3fd;
+  --color-info-line: #c9dbf7;
+  --color-success: #0f7a52;
+  --color-success-soft: #eaf6f0;
+  --color-success-line: #bfe3d1;
+  --color-warning: #9a5a06;
+  --color-warning-soft: #fdf5e6;
+  --color-warning-line: #f2dcae;
+  --color-danger: #b42f28;
+  --color-danger-soft: #fdeeed;
+  --color-danger-line: #f4c9c5;
+  --color-pending: #5b45c4;
+  --color-pending-soft: #f2f0fd;
+  --color-pending-line: #d9d2f6;
+
+  /* Radius */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
+
+  /* Elevation: subtle, navy-tinted */
+  --shadow-xs: 0 1px 2px rgb(13 29 58 / 0.05);
+  --shadow-sm: 0 1px 2px rgb(13 29 58 / 0.06), 0 1px 3px rgb(13 29 58 / 0.05);
+  --shadow-md: 0 2px 4px rgb(13 29 58 / 0.04), 0 6px 16px rgb(13 29 58 / 0.07);
+  --shadow-lg: 0 4px 8px rgb(13 29 58 / 0.05), 0 16px 40px rgb(13 29 58 / 0.12);
+  --shadow-focus: 0 0 0 3px rgb(21 143 123 / 0.28);
+
+  /* Type scale (size / line-height) */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+  @keyframes shimmer {
+    0% { background-position: -400px 0; }
+    100% { background-position: 400px 0; }
   }
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-surface: var(--surface);
-  --color-foreground: var(--foreground);
-  --color-muted: var(--muted);
-  --color-border: var(--border);
-  --color-brand: var(--brand);
-  --color-brand-foreground: var(--brand-foreground);
-  --color-brand-soft: var(--brand-soft);
-  --color-success: var(--success);
-  --color-warning: var(--warning);
-  --color-danger: var(--danger);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+/*
+ * Dark theme. Only semantic tokens and a handful of palette steps that
+ * carry structural meaning are redefined. Status colours use translucent
+ * fills so coloured badges still sit well on a dark surface.
+ */
+.dark {
+  color-scheme: dark;
+
+  --color-canvas: #060d1c;              /* page background, deeper than navy-950 */
+  --color-surface: #0d1a30;             /* cards, headers */
+  --color-surface-muted: #112239;       /* nav rail, sunken headers */
+  --color-surface-sunken: #080f20;      /* table head, muted blocks */
+  --color-ink: #eef2f8;
+  --color-ink-secondary: #b4c0d4;
+  --color-ink-tertiary: #8291ac;
+  --color-ink-inverse: #0d1d3a;
+  --color-line: rgb(255 255 255 / 0.08);
+  --color-line-strong: rgb(255 255 255 / 0.16);
+  --color-brand: #ffffff;               /* primary text on brand buttons */
+  --color-brand-hover: #e6ebf3;
+  --color-brand-soft: rgb(21 143 123 / 0.14); /* subtle teal tint */
+  --color-accent: var(--color-teal-400);
+  --color-accent-hover: var(--color-teal-300);
+  --color-accent-soft: rgb(21 143 123 / 0.16);
+  --color-focus: var(--color-teal-300);
+
+  /* Status: translucent so the surface shows through */
+  --color-info: #8bb6ff;
+  --color-info-soft: rgb(31 95 191 / 0.18);
+  --color-info-line: rgb(31 95 191 / 0.40);
+  --color-success: #5fd7a8;
+  --color-success-soft: rgb(15 122 82 / 0.20);
+  --color-success-line: rgb(15 122 82 / 0.45);
+  --color-warning: #f3c37a;
+  --color-warning-soft: rgb(154 90 6 / 0.22);
+  --color-warning-line: rgb(154 90 6 / 0.50);
+  --color-danger: #f5938d;
+  --color-danger-soft: rgb(180 47 40 / 0.22);
+  --color-danger-line: rgb(180 47 40 / 0.50);
+  --color-pending: #b5a9ff;
+  --color-pending-soft: rgb(91 69 196 / 0.22);
+  --color-pending-line: rgb(91 69 196 / 0.45);
+
+  /* A few palette steps that are used as "soft fills" in light mode and
+     would be too bright in dark mode. Keeping their names stable means the
+     component classes do not change. Darker palette steps (navy-700/800/900,
+     teal-600/700) are deliberately left as-is: they are used as emphasis
+     text or deliberately-dark surfaces, and the component sites add a
+     `dark:` override where the surface meaning flips. */
+  --color-navy-50: #142440;             /* active nav background, soft chips */
+  --color-navy-100: #1b2d4d;
+  --color-gray-50: #0b152a;             /* table-row stripes, muted panels */
+  --color-gray-100: rgb(255 255 255 / 0.06); /* hover backgrounds */
+  --color-gray-200: rgb(255 255 255 / 0.10);
+  --color-teal-50: rgb(51 170 149 / 0.14); /* soft teal chip bg */
+  --color-teal-100: rgb(51 170 149 / 0.22);
+
+  /* Elevation on a dark background wants more opaque shadows */
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.35), 0 1px 3px rgb(0 0 0 / 0.30);
+  --shadow-md: 0 2px 6px rgb(0 0 0 / 0.40), 0 8px 24px rgb(0 0 0 / 0.45);
+  --shadow-lg: 0 6px 12px rgb(0 0 0 / 0.45), 0 24px 56px rgb(0 0 0 / 0.55);
+  --shadow-focus: 0 0 0 3px rgb(51 170 149 / 0.45);
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+    color-scheme: light;
+  }
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-feature-settings: "cv11", "ss01";
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--color-teal-100);
+    color: var(--color-navy-950);
+  }
+  .dark ::selection {
+    background: rgb(51 170 149 / 0.35);
+    color: var(--color-ink);
+  }
+  dialog::backdrop {
+    background: rgb(8 19 40 / 0.45);
+  }
+  .dark dialog::backdrop {
+    background: rgb(0 0 0 / 0.65);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }
 
-:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* Native <dialog> motion (modal + drawer). */
+dialog[data-variant="modal"][open] {
+  animation: cf-dialog-in 180ms var(--ease-out-soft);
+}
+dialog[data-variant="drawer-right"][open] {
+  animation: cf-drawer-right-in 220ms var(--ease-out-soft);
+}
+dialog[data-variant="drawer-left"][open] {
+  animation: cf-drawer-left-in 220ms var(--ease-out-soft);
+}
+dialog[open]::backdrop {
+  animation: cf-fade-in 180ms ease-out;
+}
+@keyframes cf-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes cf-drawer-right-in {
+  from { transform: translateX(100%); }
+  to { transform: none; }
+}
+@keyframes cf-drawer-left-in {
+  from { transform: translateX(-100%); }
+  to { transform: none; }
+}
+@keyframes cf-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }

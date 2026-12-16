@@ -1,8 +1,13 @@
 # Wallet Authentication
 
-Status: the cryptographic core is **built and tested** (`src/lib/security/*`). Endpoints,
-persistence, session lookup and the sign-in UI ship in **Prompt 02**. Until then no session can be
-valid, and every portal redirects to `/connect`.
+Status (Prompt 05): sign-in, sessions, rotation, wallet/chain binding, CSRF checks, rate limits and
+auth audit events are **built and tested** (`src/lib/auth/security.integration.test.ts`, tests 1–10).
+Roles now come from the realm ([AUTH_DATA_ARCHITECTURE.md](AUTH_DATA_ARCHITECTURE.md)).
+
+Prompt 02 status: **built and tested** end to end against real Postgres (PGlite running the Supabase
+migration) with real secp256k1 signatures: cryptographic core (`src/lib/security/*`), endpoints,
+persistence, session lookup and the sign-in UI (`/login`). Not yet verified: a run against a live
+Supabase project and a real Adena extension on onyx-1. See [WALLET_UX.md](WALLET_UX.md) for the UI states.
 
 ## 1. Connection is not authentication
 
@@ -70,7 +75,7 @@ Browser (Adena)                         CampusFlow server                       
      │                                    (0 rows ⇒ replay ⇒ reject) ─────────────▶ │
      │                                  upsert wallet_accounts(address)              │
      │                                  token = 32 random bytes                      │
-     │                                  INSERT sessions(HMAC(pepper, token), …) ───▶ │
+     │                                  INSERT session_records(HMAC(pepper,token),…)▶ │
      │ ◀─────────────────────────────── Set-Cookie: __Host-campusflow_session=token │
      │                                  {accessState, homePortal}                    │
 ```
@@ -108,36 +113,64 @@ Test coverage (`src/lib/security/wallet-proof.test.ts`, real secp256k1 keys): a 
 passes; a different nonce, chain, wallet, a forged signer field, a tampered signature, expiry,
 replay, domain or chain mismatch, and malformed proofs all fail.
 
-## 5. Sessions [designed, Prompt 02]
+## 5. Sessions [built: Prompt 02, hardened in Prompt 05]
 
-- **Token:** 32 random bytes in an HttpOnly, `Secure`, `SameSite=Lax`, `Path=/` cookie, with the
-  `__Host-` prefix in production. The DB stores `HMAC-SHA256(SESSION_TOKEN_PEPPER, token)` only
-  (`hashSessionToken` [built]).
-- **Lifetime:** idle timeout 30 min (sliding), absolute timeout 8 h. Both are configurable within bounds.
-- **Binding:** session row stores `address`, `chain_id`, `created_at`, `last_seen_at`,
-  `expires_at`, `absolute_expires_at`, `revoked_at`, `user_agent_hash`.
-- **Revocation:** logout, suspension, role change and admin action set `revoked_at`. The DAL checks
-  every request, so revocation is immediate. We do not use `use cache: private` for the principal,
-  because it would let a revoked session keep stale UI for up to the cache lifetime.
-- **CSRF:** `SameSite=Lax` plus an `Origin` header check on every state-changing route handler.
-  Server actions get Next's built-in origin check.
-- **Session fixation:** a fresh token is issued on every successful verify, and any existing cookie is replaced.
+- **Token.** A 32-byte random token in an HttpOnly, `SameSite=Lax`, `Path=/` cookie. In production
+  it is also `Secure` and uses the `__Host-` prefix. The database (`session_records`) stores only
+  `HMAC-SHA256(SESSION_TOKEN_PEPPER, token)`. Nothing is kept in `localStorage`.
+- **Lifetime.** A 30-minute idle timeout (sliding, written at most once a minute) and an 8-hour
+  absolute timeout. Both are configurable within bounds.
+- **Renewal.** `POST /api/auth/session/refresh` rotates the token: the old value stops working at
+  once, and the absolute expiry never moves (`cf_rotate_session`).
+- **Binding.** A session is bound to its `address` and `chain_id`. If the session's chain is not
+  the deployment's chain, it resolves to nothing. If the `X-CampusFlow-Wallet` header names
+  another address, the session is revoked with `WALLET_CHANGED`.
+- **Revocation.** Revocation takes effect on the next request; there is no principal cache across
+  requests. Causes:
+  - sign-out of one session;
+  - sign-out everywhere (`?scope=all`);
+  - wallet or network change;
+  - disconnect;
+  - a chain suspension, which turns the session SUSPENDED.
+- **CSRF.**
+  - An exact `Origin` is required.
+  - `Sec-Fetch-Site` must be `same-origin` when it is present.
+  - JSON endpoints require `Content-Type: application/json`.
+- **Rate limits.**
+  - Challenges: 10 per address and 30 per IP in 10 minutes.
+  - Verifications: 30 per IP in 10 minutes.
+  - Submissions: 10 per wallet per hour.
+  - Uploads: 30 per wallet per hour.
+- **Audit.** `authentication_events` is append-only. It records:
+  - challenge issued;
+  - sign-in succeeded or failed, with the reason;
+  - rate limiting;
+  - sign-out and sign-out everywhere;
+  - rotation;
+  - revocation;
+  - wallet, network or disconnect events.
 
-## 6. Wallet changes and disconnects [designed, Prompt 02]
+  IPs and user agents are stored only as keyed hashes.
+- **Session fixation.** Every successful verify issues a fresh token.
 
-The client wallet provider subscribes to:
-- `onChangeAccount`: if the new address differs from the session's address, call
-  `POST /api/auth/logout` immediately, clear client state and route to `/connect`, where the user signs in as the new account.
-- `onChangeNetwork`: if the chain is not `onyx-1`, block wallet actions and prompt `switchNetwork`.
-  The session is kept, but no transaction can be prepared. On a later account check, a session
-  whose chain differs from the configured chain is revoked.
-- `onConnectionChange('disconnect')` / site disconnect: log out.
-- On every app load and tab focus: compare `getAccount().address` with `GET /api/auth/session`.
-  On mismatch, log out.
+## 6. Wallet changes and disconnects [built]
 
-The server cannot observe the extension, so these client signals are a usability layer. The
-security layer is that every on-chain write is signed by the wallet itself, and the realm checks
-the signer. A stale session can't make the realm act as a different wallet.
+The client wallet provider (`src/components/wallet/wallet-provider.tsx`) ends the session and
+shows why when Adena reports:
+- **another account.** Logout reason `WALLET_CHANGED`: "You switched accounts in Adena".
+- **a lost connection.** Logout reason `WALLET_DISCONNECTED`.
+
+Every API call also carries `X-CampusFlow-Wallet`, so the server revokes the session even if the
+client-side check is skipped.
+
+On **another network** the session is kept. Three things keep this safe:
+- `WalletGuard` warns and offers `switchNetwork` back to the deployment's chain;
+- every transaction pins `networkInfo` to that chain;
+- the server binds the session to its own chain ID, so a session for another chain resolves to
+  nothing.
+
+A client may still end the session explicitly with reason `NETWORK_CHANGED`. While Adena is **locked**, the session is kept but nothing can be
+signed. Locking is routine (Adena auto-locks), and every on-chain action needs the wallet anyway.
 
 ## 7. Failure UX
 

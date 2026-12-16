@@ -5,6 +5,7 @@ import {
   can,
   canGrantRole,
   deriveAccessState,
+  highestRole,
   homePortalFor,
   type AccessState,
 } from "./access";
@@ -12,30 +13,30 @@ import { isProtectedPath, safeNextPath } from "./constants";
 
 describe("deriveAccessState", () => {
   it("never grants more than CONNECTED to a bare wallet", () => {
-    expect(deriveAccessState({ onChainRole: null, accountStatus: "ACTIVE", onboardingStatus: "NONE" })).toBe("CONNECTED");
-    expect(deriveAccessState({ onChainRole: null, accountStatus: "ACTIVE", onboardingStatus: "REJECTED" })).toBe(
+    expect(deriveAccessState({ registryRole: null, accountStatus: "ACTIVE", onboardingStatus: "NONE" })).toBe("CONNECTED");
+    expect(deriveAccessState({ registryRole: null, accountStatus: "ACTIVE", onboardingStatus: "REJECTED" })).toBe(
       "CONNECTED",
     );
   });
 
   it("reports pending verification", () => {
-    expect(deriveAccessState({ onChainRole: null, accountStatus: "ACTIVE", onboardingStatus: "PENDING" })).toBe(
+    expect(deriveAccessState({ registryRole: null, accountStatus: "ACTIVE", onboardingStatus: "PENDING" })).toBe(
       "PENDING_VERIFICATION",
     );
   });
 
-  it("maps on-chain roles", () => {
-    expect(deriveAccessState({ onChainRole: "STUDENT", accountStatus: "ACTIVE", onboardingStatus: "NONE" })).toBe(
+  it("maps registry roles", () => {
+    expect(deriveAccessState({ registryRole: "STUDENT", accountStatus: "ACTIVE", onboardingStatus: "NONE" })).toBe(
       "VERIFIED_STUDENT",
     );
     expect(
-      deriveAccessState({ onChainRole: "INSTITUTION_ADMIN", accountStatus: "ACTIVE", onboardingStatus: "NONE" }),
+      deriveAccessState({ registryRole: "INSTITUTION_ADMIN", accountStatus: "ACTIVE", onboardingStatus: "NONE" }),
     ).toBe("INSTITUTION_ADMIN");
   });
 
   it("lets suspension and revocation override any role", () => {
     for (const accountStatus of ["SUSPENDED", "REVOKED"] as const) {
-      expect(deriveAccessState({ onChainRole: "INSTITUTION_ADMIN", accountStatus, onboardingStatus: "NONE" })).toBe(
+      expect(deriveAccessState({ registryRole: "INSTITUTION_ADMIN", accountStatus, onboardingStatus: "NONE" })).toBe(
         "SUSPENDED",
       );
     }
@@ -103,13 +104,21 @@ describe("portal routing", () => {
   });
 });
 
+describe("highestRole", () => {
+  it("picks the most privileged role", () => {
+    expect(highestRole([])).toBeNull();
+    expect(highestRole(["STUDENT", "SERVICE_OFFICER"])).toBe("SERVICE_OFFICER");
+    expect(highestRole(["DEPARTMENT_ADMIN", "INSTITUTION_ADMIN", "SERVICE_OFFICER"])).toBe("INSTITUTION_ADMIN");
+  });
+});
+
 describe("redirect safety", () => {
   it("only accepts relative protected paths", () => {
     expect(safeNextPath("/student/requests")).toBe("/student/requests");
     expect(safeNextPath("//evil.example")).toBeNull();
     expect(safeNextPath("/\\evil.example")).toBeNull();
     expect(safeNextPath("https://evil.example/student")).toBeNull();
-    expect(safeNextPath("/connect")).toBeNull();
+    expect(safeNextPath("/login")).toBeNull();
     expect(safeNextPath(null)).toBeNull();
   });
 

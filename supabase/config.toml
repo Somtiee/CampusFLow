@@ -1,0 +1,56 @@
+# Supabase CLI configuration for local development (`supabase start`).
+# CampusFlow does not use Supabase Auth (wallet sign-in is verified by the
+# Next.js server; see docs/AUTH_DATA_ARCHITECTURE.md), so GoTrue is disabled.
+
+project_id = "campusflow"
+
+[api]
+port = 54321
+# The server calls cf_* functions through PostgREST with the secret key.
+# anon/authenticated hold no privileges on these schemas (see migrations).
+schemas = ["public", "storage", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+# Must match the major version of your hosted project's database.
+major_version = 15
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[studio]
+enabled = true
+
+[auth]
+enabled = false
+site_url = "http://localhost:3000"
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+# Private buckets; also created by the migration. All access goes through
+# the server, which hands out 60-second signed URLs after authorising.
+[storage.buckets.verification-documents]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["application/pdf", "image/jpeg", "image/png", "image/webp"]
+
+[storage.buckets.transcript-support]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["application/pdf", "image/jpeg", "image/png", "image/webp"]
+
+[storage.buckets.clearance-documents]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["application/pdf", "image/jpeg", "image/png", "image/webp"]
+
+[storage.buckets.admin-attachments]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["application/pdf", "image/jpeg", "image/png", "image/webp"]

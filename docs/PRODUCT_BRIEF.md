@@ -27,7 +27,7 @@ transparent, trackable and accountable workflows.
 |---|---|---|
 | Student | Get services done without visiting offices; know the status of each request | `/student` |
 | Service officer | Process an assigned queue efficiently with all documents in one place | `/staff` |
-| Department admin | Balance workload, assign officers, meet service levels | `/department` (+ `/staff`) |
+| Department admin | Balance workload, assign officers, meet service levels | `/staff` (department-scoped) |
 | Institution admin | Configure services and departments, manage staff, oversee operations | `/admin` |
 
 ## Core modules

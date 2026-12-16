@@ -1,8 +1,25 @@
 # Data Model
 
-Status: **designed**. The SQL below is the target schema. It has **not** been applied to a
-database or tested yet. Prompt 02 turns the identity/auth part into `supabase/migrations/` and tests
-it against a local Supabase. Later prompts add their tables the same way.
+> **Prompt 05 update: the authoritative schema is now the migrations.**
+>
+> - **Migrations.** `supabase/migrations/20261208000100_identity_foundation.sql` and
+>   `20261210000100_wallet_auth_data_model.sql` are applied in tests (PGlite) and verified by
+>   `src/lib/auth/security.integration.test.ts` test 19.
+> - **Changes from the design below:**
+>   - `role_assignments` is retired. Roles come from the realm and are mirrored in
+>     `institutional_memberships` (ADR-017).
+>   - `verification_requests` is split into `student_verifications` and `staff_access_requests`.
+>   - `sessions` is renamed `session_records`.
+>   - New tables: `authentication_events`, `access_audit_logs`, `rate_limits`, `profiles`,
+>     `documents` (four private buckets instead of one), `service_categories`,
+>     `service_catalogue`, `service_requirements`, `service_requests`, `request_submissions`,
+>     `request_documents`, `request_assignments`, `request_internal_notes`, `request_activity`.
+> - **Where the details live.** [AUTH_DATA_ARCHITECTURE.md](AUTH_DATA_ARCHITECTURE.md) §9
+>   summarises the tables, and [SUPABASE_SETUP.md](SUPABASE_SETUP.md) covers setup. The SQL
+>   below is the earlier target design, kept for its rationale. Where it differs from the
+>   migrations, the migrations win.
+
+Status (pre-Prompt 05): **designed**. The SQL below is the target schema.
 
 ## 1. Supabase access model
 
@@ -239,7 +256,13 @@ create table notifications (
 
 (Table order is illustrative. The migration will create `departments` before the tables that reference it.)
 
-## 3. On-chain data (realm) [designed, Prompt 04]
+## 3. On-chain data (realm) [built in Prompt 03, not deployed]
+
+> The realm as built is documented in [GNO_IDENTITY_REGISTRY](GNO_IDENTITY_REGISTRY.md) §1 and
+> [GNO_REQUEST_ENGINE](GNO_REQUEST_ENGINE.md) §2 and §6. It differs from this original sketch:
+> one `account` record holds category, verification, role, department and standing; grants are
+> recorded in the audit log (actor, sequence, height) rather than on the role; and the audit log
+> is hash-chained. The sketch below is kept for history.
 
 Only non-personal, opaque values are stored:
 

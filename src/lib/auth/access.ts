@@ -3,12 +3,14 @@
  *
  * Two layers are deliberately kept apart:
  *
- *   1. The ROLE REGISTRY (source of truth: the Gno realm) records institutional
- *      facts: which wallet holds which role, and which wallets are verified
- *      students. It knows nothing about sessions or UI.
+ *   1. The ROLE REGISTRY records institutional facts: which wallet holds
+ *      which role, and which wallets are verified students. It knows nothing
+ *      about sessions or UI. It is the CampusFlow realm on Gno (DECISIONS
+ *      ADR-017); the server reads it with vm/qeval and keeps a short-lived
+ *      mirror (`institutional_memberships`), never an editable copy.
  *
  *   2. The ACCESS STATE (derived by the server per request) combines those
- *      on-chain facts with off-chain account status (suspension, pending
+ *      registry facts with off-chain account status (suspension, pending
  *      verification requests) into the single state that decides which
  *      portal a session may enter.
  *
@@ -16,7 +18,7 @@
  * do; the server and the realm enforce the same rules independently.
  */
 
-/** Institutional roles held in the on-chain registry. */
+/** Institutional roles held in the role registry. */
 export const ROLES = ["STUDENT", "SERVICE_OFFICER", "DEPARTMENT_ADMIN", "INSTITUTION_ADMIN"] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -42,20 +44,20 @@ export const ACCESS_STATES = [
 export type AccessState = (typeof ACCESS_STATES)[number];
 
 export interface AccessInputs {
-  /** Highest role found for the wallet in the on-chain registry, if any. */
-  onChainRole: Role | null;
+  /** Highest active role found for the wallet in the role registry, if any. */
+  registryRole: Role | null;
   accountStatus: AccountStatus;
   onboardingStatus: OnboardingStatus;
 }
 
 /**
  * Derive the access state. Order matters:
- *   suspension/revocation  >  on-chain role  >  pending onboarding  >  connected.
+ *   suspension/revocation  >  registry role  >  pending onboarding  >  connected.
  * A wallet address on its own never yields more than CONNECTED.
  */
-export function deriveAccessState({ onChainRole, accountStatus, onboardingStatus }: AccessInputs): AccessState {
+export function deriveAccessState({ registryRole, accountStatus, onboardingStatus }: AccessInputs): AccessState {
   if (accountStatus !== "ACTIVE") return "SUSPENDED";
-  switch (onChainRole) {
+  switch (registryRole) {
     case "INSTITUTION_ADMIN":
       return "INSTITUTION_ADMIN";
     case "DEPARTMENT_ADMIN":
@@ -199,13 +201,18 @@ export function canGrantRole(
 }
 
 /** Portal routing. */
-export type Portal = "onboarding" | "student" | "staff" | "department" | "admin" | "suspended";
+/**
+ * Department administrators work inside the staff portal, which shows their
+ * department-scoped tools; there is no separate department portal.
+ */
+export type Portal = "onboarding" | "student" | "staff" | "admin" | "suspended";
 
 export const PORTAL_ACCESS: Readonly<Record<Exclude<Portal, "suspended">, readonly AccessState[]>> = {
   onboarding: ["CONNECTED", "PENDING_VERIFICATION"],
   student: ["VERIFIED_STUDENT"],
-  staff: ["SERVICE_OFFICER", "DEPARTMENT_ADMIN"],
-  department: ["DEPARTMENT_ADMIN"],
+  // Institution admins may open staff operations for read-only oversight;
+  // the realm does not let them decide or assign requests.
+  staff: ["SERVICE_OFFICER", "DEPARTMENT_ADMIN", "INSTITUTION_ADMIN"],
   admin: ["INSTITUTION_ADMIN"],
 };
 
@@ -217,9 +224,8 @@ export function homePortalFor(state: AccessState): Portal {
     case "VERIFIED_STUDENT":
       return "student";
     case "SERVICE_OFFICER":
-      return "staff";
     case "DEPARTMENT_ADMIN":
-      return "department";
+      return "staff";
     case "INSTITUTION_ADMIN":
       return "admin";
     case "SUSPENDED":
@@ -230,3 +236,25 @@ export function homePortalFor(state: AccessState): Portal {
 export function portalPath(portal: Portal): string {
   return `/${portal}`;
 }
+
+const ROLE_RANK: Record<Role, number> = {
+  INSTITUTION_ADMIN: 4,
+  DEPARTMENT_ADMIN: 3,
+  SERVICE_OFFICER: 2,
+  STUDENT: 1,
+};
+
+/** The highest-ranked role among a wallet's active roles. */
+export function highestRole(roles: readonly Role[]): Role | null {
+  return roles.reduce<Role | null>((best, r) => (best === null || ROLE_RANK[r] > ROLE_RANK[best] ? r : best), null);
+}
+
+export const ACCESS_STATE_LABELS: Readonly<Record<AccessState, string>> = {
+  CONNECTED: "Wallet connected",
+  PENDING_VERIFICATION: "Verification pending",
+  VERIFIED_STUDENT: "Verified student",
+  SERVICE_OFFICER: "Service officer",
+  DEPARTMENT_ADMIN: "Department administrator",
+  INSTITUTION_ADMIN: "Institution administrator",
+  SUSPENDED: "Suspended",
+};

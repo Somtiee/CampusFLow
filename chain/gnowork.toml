@@ -1,0 +1,2 @@
+# Gno workspace root: lets gno test/lint resolve gno.land/r/dev/campusflow from
+# this folder (filetests import it) instead of trying to download it.

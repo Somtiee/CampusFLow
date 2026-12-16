@@ -1,9 +1,5 @@
-import { PortalShell } from "@/components/layout/portal-shell";
+import { PortalFrame } from "@/components/layout/portal-frame";
 
 export default function StaffLayout({ children }: LayoutProps<"/staff">) {
-  return (
-    <PortalShell portal="staff" label="Staff">
-      {children}
-    </PortalShell>
-  );
+  return <PortalFrame portal="staff">{children}</PortalFrame>;
 }

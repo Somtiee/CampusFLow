@@ -1,38 +1,61 @@
 import "server-only";
 import { cookies } from "next/headers";
-import type { GnoAddress } from "@/lib/wallet/address";
-import { can, type AccessState, type Permission } from "./access";
+import { cache } from "react";
+import { gnoNetwork } from "@/lib/config/network";
+import { getServerEnv } from "@/lib/config/server-env";
+import { getRealmReader } from "@/lib/gno/server";
+import { getIdentityStore } from "@/lib/identity/server";
+import { can, type Permission } from "./access";
 import { SESSION_COOKIE_NAME } from "./constants";
+import type { Principal } from "./principal";
+import { resolvePrincipal, type ResolverDeps } from "./principal-resolver";
+
+export type { Principal } from "./principal";
+
+export function getResolverDeps(): ResolverDeps {
+  const env = getServerEnv();
+  return {
+    store: getIdentityStore(),
+    realm: getRealmReader(),
+    pepper: env.SESSION_TOKEN_PEPPER,
+    idleTtlSeconds: env.SESSION_IDLE_TTL_SECONDS,
+    roleCacheTtlSeconds: env.ROLE_CACHE_TTL_SECONDS,
+    chainId: gnoNetwork.chainId,
+    now: () => new Date(),
+  };
+}
+
+async function resolve(fresh: boolean): Promise<Principal | null> {
+  const token = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
+  try {
+    return await resolvePrincipal(getResolverDeps(), token, { fresh });
+  } catch (error) {
+    console.error("[auth] session resolution failed:", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
 
 /**
  * Data Access Layer entry point for identity. Every server component, route
  * handler and server action that touches protected data must obtain the
  * principal from here, never from request bodies, query strings or headers.
+ *
+ * Resolution: cookie token → HMAC(pepper) → session row (unexpired,
+ * unrevoked, absolute lifetime respected; idle window slides) → roles from
+ * the CampusFlow realm (or its mirror, if younger than ROLE_CACHE_TTL_SECONDS)
+ * → access state. Any failure (missing configuration, database error, wrong
+ * chain) yields null: fail closed. An unreadable realm yields no chain role.
+ *
+ * Deduplicated per request with React `cache`. Deliberately not cached across
+ * requests, so suspension and revocation take effect on the next request.
  */
-export interface Principal {
-  sessionId: string;
-  address: GnoAddress;
-  chainId: string;
-  accessState: AccessState;
-  /** Departments the principal is scoped to (staff roles only). */
-  departmentIds: readonly string[];
-}
+export const getPrincipal = cache(() => resolve(false));
 
 /**
- * Resolve the current session.
- *
- * FOUNDATION STATE (Prompt 01): the session store does not exist yet, so no
- * cookie can map to a valid session and this always returns null. Every
- * protected route therefore redirects to /connect. Prompt 02 implements the
- * lookup: HMAC the cookie token, load the session row, enforce idle and
- * absolute expiry and revocation, reload the access state, and slide the
- * idle window.
+ * Like getPrincipal, but always re-reads the realm. Use before sensitive
+ * operations: approvals, role grants, reading another person's documents.
  */
-export async function getPrincipal(): Promise<Principal | null> {
-  const token = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
-  if (!token) return null;
-  return null;
-}
+export const getFreshPrincipal = cache(() => resolve(true));
 
 export class AuthorizationError extends Error {
   constructor(

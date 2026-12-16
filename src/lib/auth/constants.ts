@@ -12,7 +12,7 @@ export const SESSION_COOKIE_NAME =
   process.env.NODE_ENV === "production" ? "__Host-campusflow_session" : "campusflow_session";
 
 /** Route prefixes that require an authenticated wallet session. */
-export const PROTECTED_PREFIXES = ["/onboarding", "/student", "/staff", "/department", "/admin"] as const;
+export const PROTECTED_PREFIXES = ["/onboarding", "/student", "/staff", "/admin"] as const;
 
 export function isProtectedPath(pathname: string): boolean {
   return PROTECTED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));

@@ -23,7 +23,7 @@ implemented in the prompt noted.
 │ Data Access Layer (lib/auth, lib/supabase)       │   │  • status transitions      │
 │ Read-only Gno queries (vm/qeval via RPC)         │   │  • append-only audit log   │
 └───────────────┬─────────────────────────────────┘   └────────────────────────────┘
-                │ service-role key (server only)
+                │ secret key (server only)      
                 ▼
 ┌──────────── Supabase ───────────────────────────┐
 │ Postgres (RLS on, deny-all for anon/auth roles) │
@@ -85,76 +85,75 @@ role Y at institution Z", which is inherent to on-chain RBAC), it does not go on
 
 | Route | Access | Status |
 |---|---|---|
-| `/` | Public | [built] marketing landing |
-| `/connect` | Public | [built] wallet detection; sign-in in Prompt 02 |
-| `/suspended` | Public | [built] |
-| `/onboarding/**` | `CONNECTED`, `PENDING_VERIFICATION` | [built] gated shell; flows Prompt 05 |
-| `/student/**` | `VERIFIED_STUDENT` | [built] gated shell; features Prompts 06–09 |
-| `/staff/**` | `SERVICE_OFFICER`, `DEPARTMENT_ADMIN` | [built] gated shell |
-| `/department/**` | `DEPARTMENT_ADMIN` | [built] gated shell |
-| `/admin/**` | `INSTITUTION_ADMIN` | [built] gated shell |
-| `POST /api/auth/challenge` | Public, rate-limited | [designed, Prompt 02] |
-| `POST /api/auth/verify` | Public, rate-limited | [designed, Prompt 02] |
-| `GET /api/auth/session` | Session | [designed, Prompt 02] |
-| `POST /api/auth/logout` | Session | [designed, Prompt 02] |
+| `/` | Public | [built] landing page |
+| `/login` | Public | [built] onboarding steps 1–3: detect, connect, sign (states A–L) |
+| `/verify`, `/verify/[reference]` | Public | [built] lookup form; result says plainly that the realm isn't deployed, so nothing is checked yet |
+| `/suspended` | Public | [built] static explanation |
+| `/onboarding` | `CONNECTED`, `PENDING_VERIFICATION` | [built] steps 4–6: pathway, verification form, pending/granted |
+| `/student/**` | `VERIFIED_STUDENT` | [built] dashboard + settings with real data; services, requests, queue, appointments, notifications are honest "coming soon" pages |
+| `/staff/**` | `SERVICE_OFFICER`, `DEPARTMENT_ADMIN` | [built] dashboard (department admins also see pending student verifications) + settings; work pages "coming soon" |
+| `/admin/**` | `INSTITUTION_ADMIN` | [built] overview, departments, staff & roles, settings with real data; services and analytics "coming soon" |
+| `/design`, `/design/portal/*` | Development only (404 in production) | [built] component and state gallery with labelled sample data, no session |
+| `POST /api/auth/challenge` | Public, rate-limited | [built] |
+| `POST /api/auth/verify` | Public | [built] |
+| `GET /api/auth/session` | Public (reports own session only) | [built] |
+| `POST /api/auth/logout` | Session (`?scope=all` revokes every session) | [built] |
+| `POST`/`DELETE /api/onboarding/verification` | Session, `onboarding:submit` | [built] |
 
-Planned sub-routes:
-
-```
-/student            dashboard
-/student/services   catalogue          /student/services/[serviceId]/request
-/student/requests   list               /student/requests/[requestId]
-/student/queue      tickets            /student/appointments
-/student/notifications                 /student/profile
-/staff              work queue         /staff/requests/[requestId]
-/staff/queues       counter operation  /staff/appointments
-/department         workload           /department/officers   /department/performance
-/admin              operations         /admin/staff   /admin/departments   /admin/services
-/admin/verifications                   /admin/analytics   /admin/audit   /admin/settings
-/onboarding         status             /onboarding/student   /onboarding/staff
-```
+Department administrators use the staff portal; there is no separate `/department` portal (ADR-012).
 
 ### Three layers of route protection
 
 1. **`src/proxy.ts`** [built]: a request to a portal without a session cookie gets a 307 to
-   `/connect?next=…` before rendering. This check is optimistic: a cookie's presence proves nothing.
+   `/login?next=…` before rendering. This check is optimistic: a cookie's presence proves nothing.
 2. **`PortalGate`** [built]: a server component inside each portal layout. It resolves the
-   session through the DAL, then redirects unauthenticated users to `/connect` and wrong-portal
-   users to their home portal. Children render only after this check. Verified against the
-   production server: a forged cookie gets a 307 and no protected markup.
-3. **`requirePermission()`** [built]: route handlers and server actions call it on every
-   request. A page gate never stands in for an API check.
+   session through the DAL (`getPortalAccess`): no session → `/login?next=/<portal>`; suspended →
+   `/suspended`; wrong role → **Access denied** (state O) with a link to the right portal. Children
+   render only after this check. Verified against the production server: a forged cookie gets a
+   redirect and no protected markup.
+3. **`requirePermission()` / `portalPrincipal()`** [built]: route handlers, server actions and
+   every data-loading page re-check on each request. Layouts and pages render in parallel, so a page
+   never relies on its layout's gate. Dashboard loaders check their permission again.
 
 With Cache Components enabled, session reads happen inside `<Suspense>` (framework requirement). The
-portal frame is prerendered; the gated content is request-time.
+portal frame (navigation only) is prerendered; the gated content is request-time.
+
+On the client, `WalletGuard` keeps a rendered page consistent with the wallet (session ended,
+account switched, locked, wrong network). It is UX only and grants nothing.
 
 ## 6. Source layout
 
 ```
 src/
   app/                 routes (App Router)
-  components/          shared UI (auth/, brand/, layout/, motion/)
+  components/          shared UI: ui/ forms/ tables/ feedback/ brand/ wallet/ onboarding/
+                       navigation/ layout/ dashboard/ settings/ auth/ design/ (dev gallery)
   features/<domain>/   feature modules: components, server actions, queries per domain
     identity/ student/ staff/ admin/ services/ requests/ queue/
     appointments/ notifications/ analytics/
-  hooks/               client hooks
   lib/
     auth/              access model, session DAL, constants
     config/            public network config, validated server env
     security/          auth message, wallet-proof verification, session tokens, commitments
     supabase/          server-only client
-    wallet/            address validation, Adena detection
+    wallet/            address validation, Adena detection + adapter, wallet state machine, login views
+    identity/          identity store (typed Supabase RPC calls), server binding
+    onboarding/        verification form schemas (shared client/server)
+    dashboard/         server-only dashboard loaders
     gno/               RPC query client, tx builders (Prompt 04)
   types/               cross-cutting types
   test/                test helpers (real secp256k1 test signer)
   proxy.ts
-chain/campusflow/      Gno realm (Prompt 04)
+chain/campusflow/      Gno realm (built in Prompt 03, not deployed; see chain/campusflow/README.md)
 docs/                  this documentation
 ```
 
 Module rules:
 - `lib/**` has no React. `features/**` may import `lib/**`, never another feature's internals.
-- Anything importing secrets or the service-role client starts with `import "server-only"`.
+- Anything importing secrets or the secret-key Supabase client starts with `import "server-only"`.
+- Prompt 05: roles are read from the realm through `src/lib/gno/realm-reader.ts` (`vm/qeval`).
+  Every API decision goes through `authorize()` (`src/lib/auth/authorize.ts`). See
+  [AUTH_DATA_ARCHITECTURE.md](AUTH_DATA_ARCHITECTURE.md).
 - Client components never import from `lib/supabase` or `lib/config/server-env`.
 
 ## 7. Technology
