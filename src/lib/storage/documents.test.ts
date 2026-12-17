@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { objectPathFor, sanitizeFileName, sha256Hex, sniffMimeType } from "./documents";
+import { objectPathFor, precheckUploadFile, sanitizeFileName, sha256Hex, sniffMimeType } from "./documents";
 
 const bytes = (...b: number[]) => new Uint8Array(b);
 
@@ -24,5 +24,13 @@ describe("document helpers", () => {
 
   it("hashes content", async () => {
     expect(await sha256Hex(new TextEncoder().encode("abc"))).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  });
+
+  it("pre-checks type and size for fast client feedback", () => {
+    expect(precheckUploadFile({ name: "a.pdf", type: "application/pdf", size: 100 })).toEqual({ ok: true });
+    expect(precheckUploadFile({ name: "a.png", type: "image/png", size: 100 })).toEqual({ ok: true });
+    expect(precheckUploadFile({ name: "a.png", type: "image/png", size: 0 })).toMatchObject({ ok: false, code: "UNSUPPORTED_FILE_TYPE" });
+    expect(precheckUploadFile({ name: "a.png", type: "image/png", size: 20 * 1024 * 1024 })).toMatchObject({ ok: false, code: "FILE_TOO_LARGE" });
+    expect(precheckUploadFile({ name: "a.exe", type: "application/octet-stream", size: 10 })).toMatchObject({ ok: false, code: "UNSUPPORTED_FILE_TYPE" });
   });
 });

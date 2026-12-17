@@ -141,12 +141,18 @@ export default async function StaffRequestPage({ params }: PageProps<"/staff/req
                 ))}
               </ul>
             )}
-            {r.documents.length > 0 ? (
+            {r.documents.length > 0 || r.requirements.some((q) => q.kind === "DOCUMENT") ? (
               <DocumentList
                 requestId={r.id}
                 canReview={canWork}
+                requirements={r.requirements.map((q) => ({
+                  code: q.code, label: q.label, kind: q.kind, required: q.required,
+                  document_purpose: q.document_purpose, provided: q.provided,
+                  missing_requested: q.missing_requested ?? null,
+                }))}
                 documents={r.documents.map((d) => ({
                   id: d.id, name: d.name, mime_type: d.mime_type, size_bytes: d.size_bytes, purpose: d.purpose,
+                  requirement_code: d.requirement_code ?? null,
                   review: d.review ? { ...d.review, at: d.review.at.toISOString() } : null,
                 }))}
               />

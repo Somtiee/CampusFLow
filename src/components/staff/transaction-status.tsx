@@ -43,7 +43,7 @@ export function TransactionStatus({ stage, controls }: { stage: ActionStage; con
             <Row label="Network fee">
               {fee.known
                 ? <>up to {fee.gasFee.toLocaleString()} {fee.denom} ({(fee.gasFee / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 6 })} GNOT) for {fee.gasWanted.toLocaleString()} gas</>
-                : <>estimated by Adena (the network&apos;s gas price couldn&apos;t be read)</>}
+                : <>unavailable — {fee.reason === "GAS_PRICE_UNAVAILABLE" ? "the network's gas price couldn't be read" : `no measured gas limit is configured for ${fee.functionName}`}. Nothing can be sent.</>}
             </Row>
             <Row label="CampusFlow fee">None</Row>
           </dl>
@@ -52,7 +52,7 @@ export function TransactionStatus({ stage, controls }: { stage: ActionStage; con
             {prepared.reused && " This is the same transaction you prepared earlier, so a retry can't record it twice."}
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => void controls.sign()} disabled={signing} leadingIcon={signing ? <Loader2 className="size-4 animate-spin" /> : <Wallet className="size-4" />}>
+            <Button size="sm" onClick={() => void controls.sign()} disabled={signing || !fee.known} leadingIcon={signing ? <Loader2 className="size-4 animate-spin" /> : <Wallet className="size-4" />}>
               {signing ? "Waiting for Adena…" : "Approve in Adena"}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => void controls.cancel()} disabled={signing}>Cancel</Button>

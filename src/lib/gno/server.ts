@@ -44,7 +44,8 @@ export function getRealmReader(): RealmReader | null {
           return { height: Number(res.height), result: res.tx_result };
         } catch (error) {
           // The node answers an unknown hash with an error, not an empty result.
-          if (error instanceof Error && /not found|no result|unable to get|key does not exist/i.test(error.message)) return null;
+          // tm2's message is "Could not find tx result for hash #<hex>" (state.NoTxResultForHashError).
+          if (error instanceof Error && /not found|no result|unable to get|key does not exist|could not find tx result/i.test(error.message)) return null;
           throw error;
         }
       },

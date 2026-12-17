@@ -6,8 +6,9 @@ export const ONBOARDING_STEPS = [
   { n: 2, title: "Connect wallet", hint: "Share your address" },
   { n: 3, title: "Establish identity", hint: "Sign a one-time message" },
   { n: 4, title: "Choose pathway", hint: "Student or staff" },
-  { n: 5, title: "Verification", hint: "Your institution confirms you" },
-  { n: 6, title: "Access", hint: "Your portal opens" },
+  { n: 5, title: "Your details", hint: "Private, off-chain" },
+  { n: 6, title: "Register on chain", hint: "Sign your registration" },
+  { n: 7, title: "Verification", hint: "Your institution approves" },
 ] as const;
 
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number]["n"];
@@ -55,7 +56,7 @@ export function OnboardingStepsBar({ current }: { current: OnboardingStep }) {
         </span>
       </div>
       <div
-        className="mt-2 grid grid-cols-6 gap-1"
+        className="mt-2 grid grid-cols-7 gap-1"
         role="progressbar"
         aria-label="Getting started progress"
         aria-valuemin={1}

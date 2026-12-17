@@ -33,6 +33,11 @@ export class FakeRealm implements RealmReader {
   private readonly usedCommitments = new Set<string>();
   /** Service code → department code, as the realm's CreateService recorded it. */
   readonly serviceDepartments = new Map<string, string>();
+  /** Departments created on the (fake) realm: code → active. */
+  private readonly departments = new Map<string, { code: string; active: boolean; createdSeq: number; updatedSeq: number }>();
+  /** Services created on the (fake) realm: code → department + active. */
+  private readonly services = new Map<string, { code: string; department: string; active: boolean; createdSeq: number; updatedSeq: number }>();
+  private activeInstitutionAdmins = 0;
   private auditHead = "";
   /** Lets a test make the realm answer for another address (tampering). */
   impersonate: { asked: string; answer: string } | null = null;
@@ -60,9 +65,12 @@ export class FakeRealm implements RealmReader {
     return this.audit.find((e) => e.seq === seq) ?? null;
   }
 
+  /** Test switch: when set, getGasPrice() answers with this chain price (null = no fee market). */
+  gasPrice: GasPrice | null = null;
+
   async getGasPrice(): Promise<GasPrice | null> {
     this.ensureUp();
-    return null; // The double has no fee market.
+    return this.gasPrice;
   }
 
   async getRequest(id: string): Promise<ChainRequest | null> {
@@ -88,6 +96,39 @@ export class FakeRealm implements RealmReader {
     return slice.map((seq) => this.audit.find((e) => e.seq === seq)!).filter(Boolean);
   }
 
+  async getAccountHistory(address: string, offset: number, limit: number): Promise<ChainAuditEntry[]> {
+    this.ensureUp();
+    const rows = this.audit.filter((e) => e.subject === address);
+    return rows.slice(offset, offset + limit);
+  }
+
+  async getDepartment(code: string): Promise<{ code: string; active: boolean; createdSeq: number; updatedSeq: number } | null> {
+    this.ensureUp();
+    const d = this.departments.get(code);
+    return d ? { ...d } : null;
+  }
+
+  async getService(code: string): Promise<{ code: string; department: string; active: boolean; createdSeq: number; updatedSeq: number } | null> {
+    this.ensureUp();
+    const s = this.services.get(code);
+    return s ? { ...s } : null;
+  }
+
+  /** Test-only: make GetStats report this many active institution admins. */
+  statsAdminsOverride: number | null = null;
+
+  async getStats(): Promise<{ accounts: number; requests: number; departments: number; services: number; activeInstitutionAdmins: number; seq: number }> {
+    this.ensureUp();
+    return {
+      accounts: this.accounts.size,
+      requests: this.requests.size,
+      departments: this.departments.size,
+      services: this.services.size,
+      activeInstitutionAdmins: this.statsAdminsOverride ?? this.activeInstitutionAdmins,
+      seq: this.audit.length,
+    };
+  }
+
   private ensureUp() {
     if (!this.available) throw new RealmUnavailableError("fake realm offline");
   }
@@ -97,6 +138,7 @@ export class FakeRealm implements RealmReader {
     const a = this.create(address, "STAFF", "");
     a.verification = "VERIFIED";
     a.role = "INSTITUTION_ADMIN";
+    this.activeInstitutionAdmins += 1;
     this.log(address, "BOOTSTRAP_ADMIN", address, "");
   }
 
@@ -141,17 +183,128 @@ export class FakeRealm implements RealmReader {
     a.department = role === "INSTITUTION_ADMIN" ? "" : dept;
     a.verification = "VERIFIED";
     a.roleRevoked = false;
+    if (role === "INSTITUTION_ADMIN") this.activeInstitutionAdmins += 1;
     const action = { SERVICE_OFFICER: "GRANT_SERVICE_OFFICER", DEPARTMENT_ADMIN: "GRANT_DEPARTMENT_ADMIN", INSTITUTION_ADMIN: "GRANT_INSTITUTION_ADMIN" }[role];
     this.log(staff, action, caller, "");
   }
 
-  revokeRole(caller: string, staff: string) {
-    this.mustInstitutionAdmin(caller);
+  revokeRole(caller: string, staff: string, reasonCommitment = "") {
+    const c = this.mustActive(caller);
     const a = this.mustActive(staff);
+    if (caller === staff) throw new RealmRejected("ERR_SELF_ACTION");
+    if (a.role === "NONE") throw new RealmRejected("ERR_INVALID_ROLE_CHANGE");
+    if (a.role === "INSTITUTION_ADMIN") {
+      if (c.role !== "INSTITUTION_ADMIN") throw new RealmRejected("ERR_UNAUTHORIZED");
+      if (c.role === "INSTITUTION_ADMIN" && a.standing === "ACTIVE") {
+        if (this.activeInstitutionAdmins <= 1) throw new RealmRejected("ERR_LAST_ADMIN");
+        this.activeInstitutionAdmins -= 1;
+      }
+    } else if (a.role === "DEPARTMENT_ADMIN") {
+      if (c.role !== "INSTITUTION_ADMIN") throw new RealmRejected("ERR_UNAUTHORIZED");
+    } else if (a.role === "SERVICE_OFFICER") {
+      const manager = c.role === "INSTITUTION_ADMIN" || (c.role === "DEPARTMENT_ADMIN" && c.department === a.department);
+      if (!manager) throw new RealmRejected("ERR_UNAUTHORIZED");
+    }
     a.role = "NONE";
     a.department = "";
     a.roleRevoked = true;
-    this.log(staff, "REVOKE_ROLE", caller, "");
+    this.log(staff, "REVOKE_ROLE", caller, reasonCommitment);
+  }
+
+  suspend(caller: string, target: string, reasonCommitment = "") {
+    const c = this.mustActive(caller);
+    if (c.role !== "INSTITUTION_ADMIN") throw new RealmRejected("ERR_UNAUTHORIZED");
+    if (caller === target) throw new RealmRejected("ERR_SELF_ACTION");
+    const a = this.accounts.get(target);
+    if (!a) throw new RealmRejected("ERR_NOT_REGISTERED");
+    if (a.standing === "SUSPENDED") throw new RealmRejected("ERR_UNCHANGED");
+    if (a.role === "INSTITUTION_ADMIN") {
+      if (this.activeInstitutionAdmins <= 1) throw new RealmRejected("ERR_LAST_ADMIN");
+      this.activeInstitutionAdmins -= 1;
+    }
+    a.standing = "SUSPENDED";
+    this.log(target, "SUSPEND_ACCOUNT", caller, reasonCommitment);
+  }
+
+  reactivate(caller: string, target: string) {
+    const c = this.mustActive(caller);
+    if (c.role !== "INSTITUTION_ADMIN") throw new RealmRejected("ERR_UNAUTHORIZED");
+    if (caller === target) throw new RealmRejected("ERR_SELF_ACTION");
+    const a = this.accounts.get(target);
+    if (!a) throw new RealmRejected("ERR_NOT_REGISTERED");
+    if (a.standing !== "SUSPENDED") throw new RealmRejected("ERR_UNCHANGED");
+    a.standing = "ACTIVE";
+    if (a.role === "INSTITUTION_ADMIN") this.activeInstitutionAdmins += 1;
+    this.log(target, "REACTIVATE_ACCOUNT", caller, "");
+  }
+
+  withdrawRegistration(caller: string) {
+    const a = this.mustActive(caller);
+    if (a.verification !== "PENDING_VERIFICATION") throw new RealmRejected("ERR_INVALID_STATE");
+    a.verification = "WITHDRAWN";
+    this.log(caller, "WITHDRAW_REGISTRATION", caller, "");
+  }
+
+  // ── Institution configuration (mirrors institution.gno) ───────────────────
+  /** Test-only: pre-existing department created at deployment (CreateDepartment). */
+  seedDepartment(code: string) {
+    if (this.departments.has(code)) return;
+    const seq = this.audit.length + 1;
+    this.departments.set(code, { code, active: true, createdSeq: seq, updatedSeq: seq });
+  }
+
+  /** Test-only: pre-existing service created at deployment (CreateService). */
+  seedService(code: string, dept: string) {
+    if (this.services.has(code)) return;
+    const seq = this.audit.length + 1;
+    this.services.set(code, { code, department: dept, active: true, createdSeq: seq, updatedSeq: seq });
+    this.serviceDepartments.set(code, dept);
+  }
+
+  createDepartment(caller: string, code: string) {
+    this.mustInstitutionAdmin(caller);
+    if (!/^[A-Z][A-Z0-9_]{1,31}$/.test(code)) throw new RealmRejected("ERR_INVALID_CODE");
+    if (this.departments.has(code)) throw new RealmRejected("ERR_DUPLICATE_DEPARTMENT");
+    const seq = this.audit.length + 1;
+    this.departments.set(code, { code, active: true, createdSeq: seq, updatedSeq: seq });
+    this.log(code, "CREATE_DEPARTMENT", caller, "");
+  }
+
+  setDepartmentActive(caller: string, code: string, active: boolean) {
+    this.mustInstitutionAdmin(caller);
+    const d = this.departments.get(code);
+    if (!d) throw new RealmRejected("ERR_UNKNOWN_DEPARTMENT");
+    if (d.active === active) throw new RealmRejected("ERR_UNCHANGED");
+    d.active = active;
+    d.updatedSeq = this.audit.length + 1;
+    this.log(code, "SET_DEPARTMENT_ACTIVE", caller, "");
+  }
+
+  createService(caller: string, code: string, dept: string) {
+    const c = this.mustActive(caller);
+    const manager = c.role === "INSTITUTION_ADMIN" || (c.role === "DEPARTMENT_ADMIN" && c.department === dept);
+    if (!manager) throw new RealmRejected(c.role === "DEPARTMENT_ADMIN" ? "ERR_OUT_OF_SCOPE" : "ERR_UNAUTHORIZED");
+    if (!/^[A-Z][A-Z0-9_]{1,31}$/.test(code)) throw new RealmRejected("ERR_INVALID_CODE");
+    const d = this.departments.get(dept);
+    if (!d) throw new RealmRejected("ERR_UNKNOWN_DEPARTMENT");
+    if (!d.active) throw new RealmRejected("ERR_DEPARTMENT_INACTIVE");
+    if (this.services.has(code)) throw new RealmRejected("ERR_DUPLICATE_SERVICE");
+    const seq = this.audit.length + 1;
+    this.services.set(code, { code, department: dept, active: true, createdSeq: seq, updatedSeq: seq });
+    this.serviceDepartments.set(code, dept);
+    this.log(code, "CREATE_SERVICE", caller, "");
+  }
+
+  setServiceActive(caller: string, code: string, active: boolean) {
+    const c = this.mustActive(caller);
+    const s = this.services.get(code);
+    if (!s) throw new RealmRejected("ERR_UNKNOWN_SERVICE");
+    const manager = c.role === "INSTITUTION_ADMIN" || (c.role === "DEPARTMENT_ADMIN" && c.department === s.department);
+    if (!manager) throw new RealmRejected(c.role === "DEPARTMENT_ADMIN" ? "ERR_OUT_OF_SCOPE" : "ERR_UNAUTHORIZED");
+    if (s.active === active) throw new RealmRejected("ERR_UNCHANGED");
+    s.active = active;
+    s.updatedSeq = this.audit.length + 1;
+    this.log(code, "SET_SERVICE_ACTIVE", caller, "");
   }
 
   // ── Request engine (mirrors requests.gno + authz.gno) ──────────────────────
@@ -162,6 +315,10 @@ export class FakeRealm implements RealmReader {
     if (this.usedCommitments.has(commitment)) throw new RealmRejected("ERR_DUPLICATE_COMMITMENT");
     const department = this.serviceDepartments.get(serviceCode);
     if (department === undefined) throw new RealmRejected("ERR_UNKNOWN_SERVICE");
+    const svc = this.services.get(serviceCode);
+    if (svc && !svc.active) throw new RealmRejected("ERR_SERVICE_INACTIVE");
+    const dep = this.departments.get(department);
+    if (dep && !dep.active) throw new RealmRejected("ERR_DEPARTMENT_INACTIVE");
     const seq = this.audit.length + 1;
     const r: Mutable<ChainRequest> & { history: number[] } = {
       id, owner: caller, service: serviceCode, department,
@@ -338,11 +495,16 @@ export class FakeRealm implements RealmReader {
   /** Test switch: the node cannot locate transactions (block/tx queries return nothing). */
   txIndexAvailable = true;
 
-  async findAuditTx(seq: number, height: number): Promise<string | null> {
+  async findAuditTx(seq: number, height: number, expectedHash?: string): Promise<string | null> {
     this.ensureUp();
     if (!this.txIndexAvailable) return null;
     const hash = this.txBySeq.get(seq);
-    return hash && this.txs.get(hash)?.height === height ? hash : null;
+    if (!hash || this.txs.get(hash)?.height !== height) return null;
+    if (expectedHash !== undefined) {
+      const events = this.txs.get(hash)?.events ?? [];
+      if (!events.some((e) => e.seq === seq && e.hash === expectedHash)) return null;
+    }
+    return hash;
   }
 
   async getTx(hash: string): Promise<ChainTxLookup> {
@@ -370,15 +532,6 @@ export class FakeRealm implements RealmReader {
     const hash = createHash("sha256").update(`failed:${this.txs.size}:${Math.random()}`).digest("hex");
     this.txs.set(hash, { height: 1000 + this.audit.length, ok: false, events: [] });
     return hash;
-  }
-
-  suspend(caller: string, target: string) {
-    this.mustInstitutionAdmin(caller);
-    if (caller === target) throw new RealmRejected("ERR_SELF_ACTION");
-    const a = this.accounts.get(target);
-    if (!a) throw new RealmRejected("ERR_NOT_REGISTERED");
-    a.standing = "SUSPENDED";
-    this.log(target, "SUSPEND_ACCOUNT", caller, "");
   }
 
   // ── internals ─────────────────────────────────────────────────────────────

@@ -199,8 +199,17 @@ const staffFields: TextFieldSpec[] = [
   { name: "phone", label: "Phone", type: "tel", inputMode: "tel", autoComplete: "tel", optional: true, className: "sm:col-span-2" },
 ];
 
-export function StaffVerificationForm({ onSubmit, onBack }: { onSubmit: OnSubmit; onBack: () => void }) {
+export function StaffVerificationForm({
+  onSubmit, onBack, departments,
+}: {
+  onSubmit: OnSubmit;
+  onBack: () => void;
+  /** Realm-backed departments the applicant may ask to join (optional). */
+  departments?: { code: string; name: string; active: boolean }[];
+}) {
   const form = useVerificationForm(staffVerificationSchema as unknown as z.ZodType<Record<string, unknown>>, onSubmit);
+  const deptId = useId();
+  const options = (departments ?? []).filter((d) => d.active);
   return (
     <FormFrame
       form={form}
@@ -210,6 +219,29 @@ export function StaffVerificationForm({ onSubmit, onBack }: { onSubmit: OnSubmit
       {staffFields.map((spec) => (
         <TextField key={spec.name} spec={spec} error={form.errors[spec.name]} onInput={() => form.clearError(spec.name)} />
       ))}
+      {options.length > 0 && (
+        <Field
+          id={deptId}
+          label="Requested department"
+          hint="Optional. A department administrator of this department may review your application."
+          error={form.errors.requestedDepartmentCode}
+          optional
+        >
+          <Select
+            id={deptId}
+            name="requestedDepartmentCode"
+            defaultValue=""
+            invalid={Boolean(form.errors.requestedDepartmentCode)}
+            aria-describedby={describedBy(deptId, { error: form.errors.requestedDepartmentCode })}
+            onChange={() => form.clearError("requestedDepartmentCode")}
+          >
+            <option value="">No specific department</option>
+            {options.map((d) => (
+              <option key={d.code} value={d.code}>{d.name} ({d.code})</option>
+            ))}
+          </Select>
+        </Field>
+      )}
     </FormFrame>
   );
 }

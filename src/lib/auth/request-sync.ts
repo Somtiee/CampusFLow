@@ -1,5 +1,6 @@
 import { RealmUnavailableError, type ChainAuditEntry, type ChainRequest } from "@/lib/gno/realm-reader";
 import type { AuthDeps } from "./handler-kit";
+import { flushOutbox } from "./notifications";
 import { locateEntryTx } from "./tx-correlation";
 
 /**
@@ -58,6 +59,13 @@ export async function syncRequestFromChain(
       if (res.ok) {
         matched = res.matched;
         ownerMatched = res.owner_matched;
+        if (res.applied > 0) {
+          // A projected on-chain transition (including a late confirmation of
+          // a superseded action) wrote outbox rows atomically with the
+          // request/message changes. Deliver them now; failures stay in the
+          // outbox as FAILED for the next flush.
+          await flushOutbox(deps).catch(() => undefined);
+        }
       }
     }
     await reconcileMissingTx(deps, id);

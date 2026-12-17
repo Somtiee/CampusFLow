@@ -5,13 +5,21 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ServiceForm } from "@/components/requests/service-form";
+import type { UploadedDocument } from "@/components/documents/document-uploader";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Card, CardBody } from "@/components/ui/card";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { fetchJson, ApiRequestError } from "@/lib/http/fetch-json";
-import { SERVICE_UI, type RequestServiceCode } from "@/lib/services/catalogue";
+import { serviceUiFor, type RequestServiceCode } from "@/lib/services/catalogue";
+import type { DocumentRequirement } from "@/lib/services/requirements";
+import { feeFor, signableFee, gasPriceFromErrorBody, type Fee, type GasPrice } from "@/lib/wallet/fee";
+import {
+  decideAnchorRecovery,
+  recoveryStopMessage,
+  recoveryWaitMessage,
+} from "@/lib/wallet/recovery";
 
 /**
  * The full on-chain request-submission flow:
@@ -23,29 +31,37 @@ import { SERVICE_UI, type RequestServiceCode } from "@/lib/services/catalogue";
  * It only shows success once the SERVER has confirmed the realm state.
  * A failure after step 2 leaves the request in SUBMITTED+unanchored, so a
  * student can retry the SAME chain call later from /student/requests/[id].
+ *
+ * Retry never broadcasts blindly: it first asks the server to reconcile
+ * against the realm, and only an authoritative "absent" / "failed on chain"
+ * answer allows a new wallet prompt (src/lib/wallet/recovery.ts).
  */
 
 type Stage =
   | { kind: "form" }
   | { kind: "saving" }
-  | { kind: "signing"; id: string; commitment: string; chainAction: ChainAction; gasPrice: GasPrice }
-  | { kind: "confirming"; id: string; commitment: string; txHash: string | null }
+  | { kind: "signing"; id: string; commitment: string; chainAction: ChainAction; fee: Fee }
+  | { kind: "confirming"; id: string; commitment: string; chainAction: ChainAction; txHash: string | null }
   | { kind: "done"; id: string; commitment: string }
-  | { kind: "error"; id: string | null; commitment: string | null; chainAction?: ChainAction; recoverable: boolean; message: string; code?: string };
+  | {
+      kind: "error"; id: string | null; commitment: string | null; chainAction?: ChainAction;
+      txHash?: string | null; recoverable: boolean; message: string; code?: string;
+    };
 
 interface ChainAction { pkgPath: string; func: string; args: string[]; caller: string; }
-interface GasPrice { amount: number; denom: string; gas: number; } // the realm's minimum, when available
 
 interface SubmitResponse { id: string; commitment: string; chainAction: ChainAction | null; gasPrice: GasPrice | null; }
 interface ConfirmResponse { chainAnchored: boolean; chainUpdatedSeq?: number; }
 
 export function SubmissionWizard({
-  serviceCode, resumeId,
-}: { serviceCode: RequestServiceCode; resumeId?: string }) {
+  serviceCode, resumeId, requirements = [],
+}: { serviceCode: RequestServiceCode; resumeId?: string; requirements?: readonly DocumentRequirement[] }) {
   const router = useRouter();
   const wallet = useWallet();
-  const ui = SERVICE_UI[serviceCode];
+  const ui = serviceUiFor(serviceCode);
   const [stage, setStage] = useState<Stage>({ kind: "form" });
+  const [documents, setDocuments] = useState<UploadedDocument[]>([]);
+  const [uploading, setUploading] = useState(false);
   const navigatingAway = useRef(false);
 
   // A brief guard: a "submitted but not anchored" state means the student
@@ -57,17 +73,50 @@ export function SubmissionWizard({
     }
   }, [stage, router]);
 
+  const confirmOnce = useCallback(async (id: string, txHash: string | null) => {
+    return fetchJson<ConfirmResponse>(`/api/requests/${id}/confirm`, {
+      method: "POST", body: { txHash: txHash ?? undefined },
+    });
+  }, []);
+
+  /** Reads the chain until the request is anchored, or gives up (still pending). */
+  const pollConfirm = useCallback(async (id: string, txHash: string | null) => {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const response = await confirmOnce(id, txHash);
+        if (response.chainAnchored) return true;
+      } catch (error) {
+        if (error instanceof ApiRequestError && (error.code === "CHAIN_STATE_MISMATCH" || error.code === "CHAIN_UNAVAILABLE")) {
+          await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+          continue;
+        }
+        throw error;
+      }
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+    return false;
+  }, [confirmOnce]);
+
   const signAndConfirm = useCallback(async (id: string, commitment: string, chainAction: ChainAction, gasPrice: GasPrice | null) => {
-    setStage({ kind: "signing", id, commitment, chainAction, gasPrice: gasPrice ?? { amount: 1, denom: "ugnot", gas: 1 } });
-    // Use the chain's minimum gas price when known, otherwise let Adena estimate.
-    const gasWanted = 1_000_000;
-    const gasFee = gasPrice ? Math.max(1, Math.round((gasPrice.amount * gasWanted) / gasPrice.gas)) : 1;
+    // Function-specific gas limit + the chain's own gas price. There is no
+    // fallback fee: if either is unavailable, nothing is sent.
+    const fee = feeFor(chainAction.func, gasPrice);
+    const signable = signableFee(fee);
+    if (!signable.ok) {
+      setStage({
+        kind: "error", id, commitment, chainAction, recoverable: true,
+        message: signable.message, code: fee.known ? undefined : fee.reason,
+      });
+      return;
+    }
+    setStage({ kind: "signing", id, commitment, chainAction, fee });
     const outcome = await wallet.doContract({
       caller: chainAction.caller,
       pkgPath: chainAction.pkgPath,
       func: chainAction.func,
       args: chainAction.args,
-      gasFee, gasWanted,
+      gasFee: signable.gasFee,
+      gasWanted: signable.gasWanted,
     });
     if (!outcome.ok) {
       const reasonCopy: Record<string, string> = {
@@ -84,46 +133,30 @@ export function SubmissionWizard({
       });
       return;
     }
-    setStage({ kind: "confirming", id, commitment, txHash: outcome.hash });
+    setStage({ kind: "confirming", id, commitment, chainAction, txHash: outcome.hash ?? null });
     try {
-      let response: ConfirmResponse | null = null;
-      // The server reads the chain; on freshly-broadcast transactions it may
-      // not be visible yet. Retry a few times.
-      for (let attempt = 0; attempt < 6; attempt++) {
-        try {
-          response = await fetchJson<ConfirmResponse>(`/api/requests/${id}/confirm`, {
-            method: "POST", body: { txHash: outcome.hash ?? undefined },
-          });
-          if (response.chainAnchored) break;
-        } catch (error) {
-          if (error instanceof ApiRequestError && error.code === "CHAIN_STATE_MISMATCH") {
-            await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-            continue;
-          }
-          throw error;
-        }
-      }
-      if (!response?.chainAnchored) {
+      const anchored = await pollConfirm(id, outcome.hash ?? null);
+      if (!anchored) {
         setStage({
-          kind: "error", id, commitment, chainAction, recoverable: true,
-          message: "Your transaction was sent but the network hasn't confirmed it yet. You can retry from the request page.",
+          kind: "error", id, commitment, chainAction, txHash: outcome.hash ?? null, recoverable: true,
+          message: "Your transaction was sent but the network hasn't confirmed it yet. Check again from the request page; nothing new will be sent automatically.",
         });
         return;
       }
       setStage({ kind: "done", id, commitment });
     } catch (error) {
       setStage({
-        kind: "error", id, commitment, chainAction, recoverable: true,
+        kind: "error", id, commitment, chainAction, txHash: outcome.hash ?? null, recoverable: true,
         message: error instanceof Error ? error.message : "Couldn't confirm anchoring.",
       });
     }
-  }, [wallet]);
+  }, [wallet, pollConfirm]);
 
-  const onSubmit = useCallback(async (payload: unknown) => {
+  const onSubmit = useCallback(async (payload: unknown, documentIds: string[]) => {
     setStage({ kind: "saving" });
     try {
       const res = await fetchJson<SubmitResponse>("/api/requests", {
-        method: "POST", body: { serviceCode, payload },
+        method: "POST", body: { serviceCode, payload, documentIds },
       });
       if (!res.chainAction) {
         setStage({
@@ -139,9 +172,11 @@ export function SubmissionWizard({
           setStage({ kind: "error", id: null, commitment: null, recoverable: false, message: "You already have an open request for this service. Open it from Requests to continue." });
           return;
         }
+        const missing = (error.body as { missing?: { label: string }[] } | undefined)?.missing;
+        const withMissing = missing && missing.length > 0 ? ` Missing: ${missing.map((m) => m.label).join(", ")}.` : "";
         setStage({
           kind: "error", id: null, commitment: null, recoverable: false,
-          message: error.message, code: error.code,
+          message: `${error.message}${withMissing}`, code: error.code,
         });
       } else {
         setStage({ kind: "error", id: null, commitment: null, recoverable: false, message: "Submission failed." });
@@ -149,10 +184,50 @@ export function SubmissionWizard({
     }
   }, [serviceCode, signAndConfirm]);
 
-  const retry = useCallback(() => {
+  /**
+   * Retry: reconcile with the realm BEFORE any new wallet prompt. A request
+   * that already landed is recorded and shown as done; only an authoritative
+   * absence (or a transaction the node holds as failed) re-opens Adena, with
+   * the SAME id and commitment.
+   */
+  const retry = useCallback(async () => {
     if (stage.kind !== "error" || !stage.id || !stage.commitment || !stage.chainAction) return;
-    void signAndConfirm(stage.id, stage.commitment, stage.chainAction, null);
-  }, [stage, signAndConfirm]);
+    const { id, commitment, chainAction, txHash } = stage;
+    setStage({ kind: "confirming", id, commitment, chainAction, txHash: txHash ?? null });
+    let response: ConfirmResponse;
+    try {
+      response = await confirmOnce(id, txHash ?? null);
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        const decision = decideAnchorRecovery({ status: "failed", code: error.code });
+        if (decision.action === "resend") {
+          const gasPrice = gasPriceFromErrorBody(error.body);
+          await signAndConfirm(id, commitment, chainAction, gasPrice);
+          return;
+        }
+        setStage({
+          kind: "error", id, commitment, chainAction, txHash: txHash ?? null,
+          recoverable: decision.action !== "stop",
+          message: decision.action === "stop" ? recoveryStopMessage(error.code) : recoveryWaitMessage(error.code),
+          code: error.code,
+        });
+        return;
+      }
+      setStage({
+        kind: "error", id, commitment, chainAction, txHash: txHash ?? null, recoverable: true,
+        message: "CampusFlow couldn't verify the on-chain state, so it didn't send anything new. Check again shortly.",
+      });
+      return;
+    }
+    if (response.chainAnchored) {
+      setStage({ kind: "done", id, commitment });
+      return;
+    }
+    setStage({
+      kind: "error", id, commitment, chainAction, txHash: txHash ?? null, recoverable: true,
+      message: recoveryWaitMessage("CHAIN_STATE_MISMATCH"),
+    });
+  }, [stage, confirmOnce, signAndConfirm]);
 
   const rightCol = useMemo(
     () => <SubmissionProgress stage={stage} resumeId={resumeId} onRetry={retry} />,
@@ -174,7 +249,11 @@ export function SubmissionWizard({
         <CardBody>
           <ServiceForm
             serviceCode={serviceCode}
-            disabled={stage.kind !== "form"}
+            requirements={requirements}
+            documents={documents}
+            onDocumentsChange={setDocuments}
+            onDocumentsUploadingChange={setUploading}
+            disabled={stage.kind !== "form" || uploading}
             onSubmit={onSubmit}
           />
         </CardBody>

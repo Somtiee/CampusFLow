@@ -47,9 +47,9 @@ export interface Principal {
       status: string;
       createdAt: string;
       chainRegistered: boolean;
+      reviewerNote?: string | null;
     } | null;
-    lastDecision: { kind: "STUDENT" | "STAFF"; status: string; decidedAt: string | null; note: string | null } | null;
-  };
+    lastDecision: { kind: "STUDENT" | "STAFF"; status: string; decidedAt: string | null; note: string | null } | null;  };
   sessionCreatedAt: string;
   sessionExpiresAt: string;
   sessionAbsoluteExpiresAt: string;
@@ -101,6 +101,7 @@ export function principalFromSession(
             status: s.open_request.status,
             createdAt: s.open_request.created_at.toISOString(),
             chainRegistered: s.open_request.chain_registered_at !== null,
+            reviewerNote: s.open_request.reviewer_note,
           }
         : null,
       lastDecision: s.last_decision

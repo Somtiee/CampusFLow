@@ -29,8 +29,8 @@ await adena.DoContract({
       args: [requestId, serviceCode, commitment], // every argument is a string
     },
   }],
-  gasWanted,                             // from simulation, never a constant
-  gasFee,                                // from the network's gas price, shown by Adena
+  gasWanted,                             // per function, from src/lib/wallet/fee.ts
+  gasFee,                                // gas limit × the network's gas price
 });
 ```
 
@@ -39,11 +39,11 @@ await adena.DoContract({
 - **`caller` is not trusted by the realm.** The chain checks the signature against `caller`; the
   realm then derives the caller itself (`cur.Previous().Address()`). Passing another wallet's
   address only produces an invalid signature.
-- **Gas.** Do not hardcode `gasWanted` or `gasFee`. Simulate first (the ABCI `.app/simulate`
-  query that `gnokey maketx call -simulate only` uses), set `gasWanted` from `GAS USED` plus a
-  margin (gnokey suggests +5%), and take the fee from the network's current gas price. Adena
-  shows the user the fee before signing. A simulation also returns the realm's error, so most
-  refusals can be shown before the user is asked to sign.
+- **Gas.** Never hardcode `gasWanted` or `gasFee`. `src/lib/wallet/fee.ts` sets a per-function
+  limit from the measurements in §5 plus a 30% margin (or an explicitly configured limit after
+  simulation), and takes the fee from the network's current gas price. Adena shows the user the
+  fee before signing. A simulation also returns the realm's error, so most refusals can be shown
+  before the user is asked to sign.
 - **Storage deposit.** New bytes lock a refundable deposit at the chain's storage price
   (100 ugnot/byte on the toolchain we measured; read the live chain params on Onyx). An empty
   `max_deposit` lets the chain charge up to its `default_deposit` cap (source:
@@ -395,3 +395,22 @@ measurements, not Onyx prices**: before any Onyx transaction, re-measure there w
 Most of each update's storage is the new audit entry plus the rewritten subject object; there is
 one avl insert per change. Functions without a figure were exercised by tests but not measured
 as signed transactions.
+
+### Frontend gas limits (`src/lib/wallet/fee.ts`)
+
+The wallet never sends a constant gas limit. Each function gets its own limit:
+
+| Basis | Limit |
+|---|---|
+| Measured above | `ceil(gas used × 1.30)` — the measured value plus the documented safety margin |
+| Not measured | No default. The operation cannot be signed until a limit is configured through `NEXT_PUBLIC_CAMPUSFLOW_GAS_LIMITS` (a JSON object, value = LIMIT) after simulating it |
+
+A limit configured below the measured usage is ignored. The gas **price** comes only from the
+chain (`auth/gasprice`); when it cannot be read, no transaction is built — there is no
+1 ugnot fallback. The refundable **storage deposit** is a separate charge and is never added
+to the gas fee (`storageDepositFor` is a distinct helper).
+
+Current state: `RequestInformation`, `RejectRequest`, `ResubmitRequest`, `CancelRequest`,
+`AssignRequest` and `UnassignRequest` have no documented measurement, so they report
+"gas limit unavailable" until simulated and configured. This is deliberate: a guessed limit
+is how the earlier 1,000,000-gas defect happened.

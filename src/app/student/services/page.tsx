@@ -18,7 +18,7 @@ import { ButtonLink } from "@/components/ui/button";
 import { Card, CardBody } from "@/components/ui/card";
 import { portalPrincipal } from "@/lib/auth/portal";
 import { getIdentityStore } from "@/lib/identity/server";
-import { SERVICE_UI, type RequestServiceCode, uiMetaFor } from "@/lib/services/catalogue";
+import { serviceUiFor, type ServiceUIMeta } from "@/lib/services/catalogue";
 
 export const metadata: Metadata = { title: "Services" };
 
@@ -37,10 +37,12 @@ interface DbService {
   category_name: string;
   department_code: string;
   processing_days: number | null;
+  eligibility?: string | null;
+  instructions?: string | null;
   requirements: DbRequirement[];
 }
 
-const ICONS: Record<RequestServiceCode, LucideIcon> = {
+const ICONS: Record<string, LucideIcon> = {
   TRANSCRIPT: ScrollText,
   ENROLMENT_LETTER: FileText,
   FEE_CLEARANCE: ClipboardCheck,
@@ -77,13 +79,11 @@ export default async function ServicesPage() {
         </Alert>
       ) : (
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {loaded.services
-            .filter((s) => uiMetaFor(s.code) !== null)
-            .map((s) => {
-              const ui = SERVICE_UI[s.code as RequestServiceCode];
-              const Icon = ICONS[s.code as RequestServiceCode];
-              return <ServiceCard key={s.code} db={s} ui={ui} Icon={Icon} verified={principal.accessState === "VERIFIED_STUDENT"} />;
-            })}
+          {loaded.services.map((s) => {
+            const ui = serviceUiFor(s.code, s);
+            const Icon = ICONS[s.code] ?? Mail;
+            return <ServiceCard key={s.code} db={s} ui={ui} Icon={Icon} verified={principal.accessState === "VERIFIED_STUDENT"} />;
+          })}
         </div>
       )}
     </>
@@ -94,7 +94,7 @@ function ServiceCard({
   db, ui, Icon, verified,
 }: {
   db: DbService;
-  ui: ReturnType<typeof uiMetaFor> & object;
+  ui: ServiceUIMeta;
   Icon: LucideIcon;
   verified: boolean;
 }) {
@@ -124,7 +124,7 @@ function ServiceCard({
           </div>
           <div className="col-span-2">
             <dt className="font-medium text-ink">Eligibility</dt>
-            <dd>{ui.eligibility}</dd>
+            <dd>{db.eligibility ?? ui.eligibility}</dd>
           </div>
         </dl>
         {db.requirements.length > 0 && (

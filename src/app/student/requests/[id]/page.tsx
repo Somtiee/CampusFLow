@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import { ArrowLeft, CheckCircle2, FileCheck2, Hourglass, Link as LinkIcon, ShieldCheck } from "lucide-react";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnchorRecovery } from "@/components/requests/anchor-recovery";
 import { CancelPanel } from "@/components/requests/cancel-panel";
 import { ResubmitPanel } from "@/components/requests/resubmit-panel";
+import { DocumentPrivacyHint, RequestDocuments } from "@/components/documents/request-documents";
 import { PageHeader } from "@/components/layout/page-header";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +17,8 @@ import { getAuthDeps } from "@/lib/auth/route-adapter";
 import { getRealmReader } from "@/lib/gno/server";
 import { getIdentityStore } from "@/lib/identity/server";
 import { RealmUnavailableError, type ChainAuditEntry, type ChainRequest } from "@/lib/gno/realm-reader";
-import { REQUEST_SERVICE_CODES, uiMetaFor, type RequestServiceCode } from "@/lib/services/catalogue";
+import { SERVICE_CODE_PATTERN, uiMetaFor, type RequestServiceCode } from "@/lib/services/catalogue";
+import { documentRequirementsFromUnknown } from "@/lib/services/requirements";
 import { actionLabel, MESSAGE_KIND_LABELS } from "@/lib/services/staff-actions";
 import { statusMeta } from "@/lib/services/status";
 
@@ -60,6 +61,20 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
   const ui = uiMetaFor(request.service_code);
   const needsRecovery = !request.chain_confirmed_at;
   const payload = request.payload as Record<string, unknown> | null;
+  const storeServices = await store.listServices().catch(() => []);
+  const serviceRow = storeServices.find((s) => s.code === request.service_code);
+  const requirements = documentRequirementsFromUnknown(serviceRow);
+  const existingDocuments = request.documents
+    .filter((d) => d.requirementCode)
+    .map((d) => ({
+      id: d.id,
+      name: d.name,
+      mimeType: d.mimeType,
+      size: 0,
+      serviceCode: request.service_code,
+      requirementCode: d.requirementCode as string,
+      uploadedAt: d.attachedAt.toISOString(),
+    }));
 
   return (
     <>
@@ -131,6 +146,8 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
               requestId={request.id}
               serviceCode={request.service_code}
               pendingActionId={request.pending_action?.action === "RESUBMIT" ? request.pending_action.id : null}
+              requirements={requirements}
+              existingDocuments={existingDocuments}
             />
           )}
 
@@ -169,7 +186,7 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
             <CardBody>
               {payload && Object.keys(payload).length > 0 ? (
                 <dl className="grid gap-x-4 gap-y-2 text-sm sm:grid-cols-2">
-                  {Object.entries(payload).map(([k, v]) => (
+                  {Object.entries(payload).filter(([k]) => k !== "documentIds").map(([k, v]) => (
                     <div key={k} className="min-w-0">
                       <dt className="text-xs uppercase tracking-wide text-ink-tertiary">{k}</dt>
                       <dd className="truncate text-ink">{formatValue(v)}</dd>
@@ -253,24 +270,14 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
               <h3 className="text-sm font-semibold text-ink">Documents</h3>
               <FileCheck2 className="size-4 text-ink-tertiary" />
             </div>
-            <CardBody>
-              {request.documents.length === 0 ? (
-                <p className="text-sm text-ink-secondary">No documents attached.</p>
-              ) : (
-                <ul className="space-y-2 text-sm">
-                  {request.documents.map((d) => (
-                    <li key={d.id}>
-                      <Link
-                        href={`/api/documents/${d.id}?open=1`}
-                        className="flex items-center justify-between gap-2 rounded-md px-2 py-1 hover:bg-surface-muted"
-                      >
-                        <span className="truncate text-ink">{d.name}</span>
-                        <span className="text-xs text-ink-tertiary">{d.purpose}</span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              )}
+            <CardBody className="space-y-3">
+              <RequestDocuments
+                documents={request.documents.map((d) => ({
+                  id: d.id, name: d.name, mimeType: d.mimeType, purpose: d.purpose,
+                  requirementCode: d.requirementCode, reviewStatus: d.reviewStatus,
+                }))}
+              />
+              <DocumentPrivacyHint />
             </CardBody>
           </Card>
         </div>
@@ -302,5 +309,5 @@ function formatValue(v: unknown): string {
 const CANCELLABLE: readonly string[] = ["SUBMITTED", "UNDER_REVIEW", "NEEDS_INFORMATION"];
 
 function isServiceCode(code: string): code is RequestServiceCode {
-  return (REQUEST_SERVICE_CODES as readonly string[]).includes(code);
+  return SERVICE_CODE_PATTERN.test(code);
 }

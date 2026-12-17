@@ -55,7 +55,7 @@ export interface StaffDashboardData {
   isDepartmentAdmin: boolean;
   departments: { id: string; code: string; name: string }[];
   activity: ActivityItem[];
-  /** Department administrators only (permission `verification:review`). */
+  /** Student verifications awaiting review (institution administrators only: VerifyStudent on the realm). */
   pendingVerifications:
     | { status: "ok"; items: { id: string; address: string; createdAt: string }[] }
     | { status: "error" }
@@ -115,7 +115,7 @@ export function StaffDashboard({ data }: { data: StaffDashboardData }) {
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           {c && <NeedsAttention c={c} oversight={oversight} />}
-          {data.isDepartmentAdmin && data.pendingVerifications && <VerificationQueue pv={data.pendingVerifications} now={now} />}
+          {data.role === "INSTITUTION_ADMIN" && data.pendingVerifications && <VerificationQueue pv={data.pendingVerifications} now={now} />}
 
           <Card>
             <CardHeader

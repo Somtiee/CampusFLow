@@ -1,34 +1,115 @@
 "use client";
 
 import { useState } from "react";
+import { DocumentUploader, type UploadedDocument } from "@/components/documents/document-uploader";
 import { Field } from "@/components/forms/field";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { servicePayloadSchemas, type RequestServiceCode } from "@/lib/services/catalogue";
+import { hasRequiredEvidence, type DocumentRequirement } from "@/lib/services/requirements";
+import { serviceSchemaFor, type RequestServiceCode } from "@/lib/services/catalogue";
 
 /**
  * Service-specific form. Each service's schema (catalogue.ts) is the source
  * of truth for validation. Keep the fields here in step with it.
+ *
+ * When the admin-configured catalogue lists DOCUMENT requirements for this
+ * service, the form shows a secure uploader for them. Required evidence is
+ * checked here for fast feedback and again on the server (the authority).
  */
 export function ServiceForm({
-  serviceCode, disabled, onSubmit,
+  serviceCode,
+  requirements = [],
+  documents,
+  onDocumentsChange,
+  onDocumentsUploadingChange,
+  disabled,
+  onSubmit,
+}: {
+  serviceCode: RequestServiceCode;
+  requirements?: readonly DocumentRequirement[];
+  documents?: readonly UploadedDocument[];
+  onDocumentsChange?: (next: UploadedDocument[]) => void;
+  onDocumentsUploadingChange?: (uploading: boolean) => void;
+  disabled: boolean;
+  onSubmit: (payload: unknown, documentIds: string[]) => void;
+}) {
+  const [localDocs, setLocalDocs] = useState<UploadedDocument[]>([]);
+  const docs = documents ?? localDocs;
+  const setDocs = onDocumentsChange ?? setLocalDocs;
+  const documentIds = docs.map((d) => d.id);
+
+  const wrapped = (payload: unknown) => {
+    if (requirements.length > 0) {
+      const evidence = docs.map((d) => d.requirementCode);
+      const check = hasRequiredEvidence(requirements, evidence);
+      if (!check.ok) return; // The alert beside the uploader is the feedback.
+    }
+    onSubmit(payload, documentIds);
+  };
+
+  return (
+    <div className="space-y-6">
+      {requirements.length > 0 && (
+        <section aria-labelledby="request-documents-heading" className="space-y-3">
+          <div>
+            <h3 id="request-documents-heading" className="text-sm font-semibold text-ink">Required documents</h3>
+            <p className="mt-0.5 text-xs text-ink-secondary">
+              These are set by the service catalogue. A request can&apos;t be submitted without the required evidence.
+            </p>
+          </div>
+          <DocumentUploader
+            serviceCode={serviceCode}
+            requirements={requirements}
+            value={docs}
+            onChange={(next) => {
+              setDocs(next);
+              onDocumentsUploadingChange?.(false);
+            }}
+            disabled={disabled}
+          />
+          <EvidenceNotice requirements={requirements} documents={docs} />
+        </section>
+      )}
+      <FormBody serviceCode={serviceCode} disabled={disabled} onSubmit={wrapped} documentIds={documentIds} />
+    </div>
+  );
+}
+
+function EvidenceNotice({ requirements, documents }: { requirements: readonly DocumentRequirement[]; documents: readonly UploadedDocument[] }) {
+  const evidence = documents.map((d) => d.requirementCode);
+  const check = hasRequiredEvidence(requirements, evidence);
+  if (check.ok) return null;
+  return (
+    <Alert tone="warning" title="Required evidence is missing">
+      Upload the required document{check.missing.length === 1 ? "" : "s"} before submitting:{" "}
+      {check.missing.map((r) => r.label).join(", ")}.
+    </Alert>
+  );
+}
+
+function FormBody({
+  serviceCode, disabled, onSubmit, documentIds,
 }: {
   serviceCode: RequestServiceCode;
   disabled: boolean;
   onSubmit: (payload: unknown) => void;
+  documentIds: string[];
 }) {
   switch (serviceCode) {
-    case "TRANSCRIPT": return <TranscriptForm disabled={disabled} onSubmit={onSubmit} />;
-    case "ENROLMENT_LETTER": return <EnrolmentLetterForm disabled={disabled} onSubmit={onSubmit} />;
+    case "TRANSCRIPT": return <TranscriptForm disabled={disabled} onSubmit={onSubmit} documentIds={documentIds} />;
+    case "ENROLMENT_LETTER": return <EnrolmentLetterForm disabled={disabled} onSubmit={onSubmit} documentIds={documentIds} />;
     case "FEE_CLEARANCE":
-    case "LIBRARY_CLEARANCE": return <ClearanceForm disabled={disabled} onSubmit={onSubmit} serviceCode={serviceCode} />;
+    case "LIBRARY_CLEARANCE": return <ClearanceForm disabled={disabled} onSubmit={onSubmit} serviceCode={serviceCode} documentIds={documentIds} />;
     case "GENERAL_ENQUIRY":
-    case "ID_REPLACEMENT": return <EnquiryForm disabled={disabled} onSubmit={onSubmit} />;
-    case "DOCUMENT_COLLECTION": return <CollectionForm disabled={disabled} onSubmit={onSubmit} />;
+    case "ID_REPLACEMENT": return <EnquiryForm disabled={disabled} onSubmit={onSubmit} documentIds={documentIds} />;
+    case "DOCUMENT_COLLECTION": return <CollectionForm disabled={disabled} onSubmit={onSubmit} documentIds={documentIds} />;
+    // Services created through the administration console use the generic enquiry form.
+    default: return <EnquiryForm disabled={disabled} onSubmit={onSubmit} serviceCode={serviceCode} documentIds={documentIds} />;
   }
 }
 
-function validate<K extends RequestServiceCode>(code: K, raw: Record<string, unknown>): { ok: true; data: unknown } | { ok: false; fields: Record<string, string> } {
-  const schema = servicePayloadSchemas[code];
+function validate(code: RequestServiceCode, raw: Record<string, unknown>): { ok: true; data: unknown } | { ok: false; fields: Record<string, string> } {
+  const schema = serviceSchemaFor(code);
   const parsed = schema.safeParse(raw as never);
   if (parsed.success) return { ok: true, data: parsed.data };
   const fields: Record<string, string> = {};
@@ -39,7 +120,7 @@ function validate<K extends RequestServiceCode>(code: K, raw: Record<string, unk
 const inputCls = "block w-full rounded-md border border-line-strong bg-surface text-[0.9375rem] shadow-xs focus:outline-none focus:border-teal-500";
 
 // ── Transcript ──────────────────────────────────────────────────────────────
-function TranscriptForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (p: unknown) => void }) {
+function TranscriptForm({ disabled, onSubmit, documentIds }: { disabled: boolean; onSubmit: (p: unknown) => void; documentIds: string[] }) {
   const [state, setState] = useState({
     type: "ELECTRONIC_PDF" as "OFFICIAL_SEALED" | "ELECTRONIC_PDF",
     copies: 1 as number,
@@ -55,7 +136,7 @@ function TranscriptForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        const result = validate("TRANSCRIPT", { ...state, copies: Number(state.copies), documentIds: [] });
+        const result = validate("TRANSCRIPT", { ...state, copies: Number(state.copies), documentIds });
         if (!result.ok) { setErrors(result.fields); return; }
         setErrors({}); onSubmit(result.data);
       }}
@@ -102,13 +183,13 @@ function TranscriptForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (
 }
 
 // ── Enrolment letter ────────────────────────────────────────────────────────
-function EnrolmentLetterForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (p: unknown) => void }) {
+function EnrolmentLetterForm({ disabled, onSubmit, documentIds }: { disabled: boolean; onSubmit: (p: unknown) => void; documentIds: string[] }) {
   const [state, setState] = useState({ addressee: "", purpose: "", deliveryMode: "EMAIL" as "EMAIL" | "PICKUP", copies: 1 });
   const [errors, setErrors] = useState<Record<string, string>>({});
   return (
     <form className="space-y-4" onSubmit={(e) => {
       e.preventDefault();
-      const r = validate("ENROLMENT_LETTER", state);
+      const r = validate("ENROLMENT_LETTER", { ...state, documentIds });
       if (!r.ok) { setErrors(r.fields); return; }
       onSubmit(r.data);
     }}>
@@ -140,8 +221,8 @@ function EnrolmentLetterForm({ disabled, onSubmit }: { disabled: boolean; onSubm
 
 // ── Clearance ───────────────────────────────────────────────────────────────
 function ClearanceForm({
-  disabled, onSubmit, serviceCode,
-}: { disabled: boolean; onSubmit: (p: unknown) => void; serviceCode: "FEE_CLEARANCE" | "LIBRARY_CLEARANCE" }) {
+  disabled, onSubmit, serviceCode, documentIds,
+}: { disabled: boolean; onSubmit: (p: unknown) => void; serviceCode: "FEE_CLEARANCE" | "LIBRARY_CLEARANCE"; documentIds: string[] }) {
   const [state, setState] = useState({
     departmentCode: serviceCode === "FEE_CLEARANCE" ? "BURSARY" as "BURSARY" | "LIBRARY" : "LIBRARY" as "BURSARY" | "LIBRARY",
     academicYear: "",
@@ -152,7 +233,7 @@ function ClearanceForm({
   return (
     <form className="space-y-4" onSubmit={(e) => {
       e.preventDefault();
-      const r = validate(serviceCode, { ...state, documentIds: [] });
+      const r = validate(serviceCode, { ...state, documentIds });
       if (!r.ok) { setErrors(r.fields); return; }
       onSubmit(r.data);
     }}>
@@ -176,13 +257,13 @@ function ClearanceForm({
 }
 
 // ── Enquiry / ID replacement ────────────────────────────────────────────────
-function EnquiryForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (p: unknown) => void }) {
+function EnquiryForm({ disabled, onSubmit, serviceCode = "GENERAL_ENQUIRY", documentIds }: { disabled: boolean; onSubmit: (p: unknown) => void; serviceCode?: RequestServiceCode; documentIds: string[] }) {
   const [state, setState] = useState({ subject: "", details: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
   return (
     <form className="space-y-4" onSubmit={(e) => {
       e.preventDefault();
-      const r = validate("GENERAL_ENQUIRY", state);
+      const r = validate(serviceCode, { ...state, documentIds });
       if (!r.ok) { setErrors(r.fields); return; }
       onSubmit(r.data);
     }}>
@@ -200,7 +281,7 @@ function EnquiryForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (p: 
 }
 
 // ── Document collection ─────────────────────────────────────────────────────
-function CollectionForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (p: unknown) => void }) {
+function CollectionForm({ disabled, onSubmit, documentIds }: { disabled: boolean; onSubmit: (p: unknown) => void; documentIds: string[] }) {
   const [state, setState] = useState({
     relatedRequestId: "",
     delivery: "PICKUP_SELF" as "PICKUP_SELF" | "AUTHORISED_PROXY" | "POSTAL",
@@ -212,7 +293,7 @@ function CollectionForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (
   return (
     <form className="space-y-4" onSubmit={(e) => {
       e.preventDefault();
-      const r = validate("DOCUMENT_COLLECTION", state);
+      const r = validate("DOCUMENT_COLLECTION", { ...state, documentIds });
       if (!r.ok) { setErrors(r.fields); return; }
       onSubmit(r.data);
     }}>

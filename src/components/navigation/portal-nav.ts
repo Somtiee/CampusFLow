@@ -12,6 +12,7 @@ import {
   ListOrdered,
   Settings,
   UsersRound,
+  UserCheck,
   type LucideIcon,
 } from "lucide-react";
 
@@ -61,6 +62,8 @@ export const PORTAL_NAV: Record<PortalKind, { primary: NavItem[]; secondary: Nav
   admin: {
     primary: [
       { href: "/admin", label: "Overview", icon: LayoutDashboard },
+      { href: "/admin/verifications", label: "Student reviews", icon: UserCheck },
+      { href: "/admin/applications", label: "Staff access", icon: ClipboardList },
       { href: "/admin/departments", label: "Departments", icon: Building2 },
       { href: "/admin/services", label: "Services", icon: LayoutGrid },
       { href: "/admin/staff", label: "Staff & roles", icon: UsersRound },

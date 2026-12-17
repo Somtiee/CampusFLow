@@ -5,7 +5,7 @@ import { OnboardingStepsBar, OnboardingStepsRail, type OnboardingStep } from "@/
 import { gnoNetwork } from "@/lib/config/network";
 
 /**
- * Frame for sign-in and onboarding: a navy brand rail with the six-step
+ * Frame for sign-in and onboarding: a navy brand rail with the seven-step
  * journey on large screens, a compact progress bar on small ones.
  */
 export function AuthShell({ step, children, aside }: { step: OnboardingStep; children: ReactNode; aside?: ReactNode }) {

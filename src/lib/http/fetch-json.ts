@@ -7,6 +7,8 @@ export class ApiRequestError extends Error {
     message: string,
     public readonly status: number,
     public readonly fields?: Record<string, string>,
+    /** The parsed response body, when the server sent one (read-only details). */
+    public readonly body?: unknown,
   ) {
     super(message);
     this.name = "ApiRequestError";
@@ -24,6 +26,11 @@ let activeWallet: string | null = null;
  */
 export function setActiveWalletAddress(address: string | null): void {
   activeWallet = address;
+}
+
+/** Header carrying the wallet Adena currently reports, for non-fetch transports (XHR uploads). */
+export function activeWalletHeaders(): Record<string, string> {
+  return activeWallet ? { [WALLET_HEADER]: activeWallet } : {};
 }
 
 export async function fetchJson<T>(
@@ -57,7 +64,7 @@ export async function fetchJson<T>(
   const data: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     if (isApiErrorBody(data)) {
-      throw new ApiRequestError(data.error.code, data.error.message, response.status, data.error.fields);
+      throw new ApiRequestError(data.error.code, data.error.message, response.status, data.error.fields, data);
     }
     throw new ApiRequestError("SERVICE_UNAVAILABLE", API_ERRORS.SERVICE_UNAVAILABLE, response.status);
   }

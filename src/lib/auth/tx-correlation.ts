@@ -28,10 +28,13 @@ export type TxCorrelation =
   | { status: "UNRECONCILED"; hash: null }
   | { status: "MISMATCH"; hash: null; reason: "MALFORMED" | "DIFFERENT_TX" | "NOT_THIS_ENTRY" | "TX_FAILED" };
 
-export async function locateEntryTx(deps: AuthDeps, entry: Pick<ChainAuditEntry, "seq" | "height">): Promise<string | null> {
+export async function locateEntryTx(
+  deps: AuthDeps,
+  entry: Pick<ChainAuditEntry, "seq" | "height"> & { hash?: string },
+): Promise<string | null> {
   if (!deps.realm) return null;
   try {
-    return await deps.realm.findAuditTx(entry.seq, entry.height);
+    return await deps.realm.findAuditTx(entry.seq, entry.height, entry.hash || undefined);
   } catch (error) {
     if (error instanceof RealmUnavailableError) return null;
     throw error;
@@ -68,25 +71,37 @@ export async function correlateEntryTx(
   const proves = lookup.events.some(
     (ev) =>
       ev.seq === entry.seq && ev.hash === entry.hash && ev.subject === entry.subject &&
-      ev.action === entry.action && ev.actor === entry.actor && ev.commitment === entry.commitment,
+      ev.action === entry.action && ev.actor === entry.actor && ev.commitment === entry.commitment &&
+      (entry.target === "" || ev.target === entry.target),
   );
   return proves ? { status: "MATCHED", hash: claimed } : { status: "MISMATCH", hash: null, reason: "NOT_THIS_ENTRY" };
 }
 
 /**
  * When the realm does NOT show the expected entry, a reported hash can still
- * tell the user why: the node may hold that transaction as failed. Returns
- * "FAILED" only when the node says so; otherwise "UNKNOWN" (still pending,
- * never broadcast, or not this realm). Never used to confirm anything.
+ * tell the user why:
+ *   - "FAILED"      the node holds that transaction as failed (nothing was written)
+ *   - "CONFIRMED"   the node holds it as successful, yet the expected entry is
+ *                   absent — inconsistent, so it must never be re-sent
+ *   - "UNKNOWN"     the node doesn't know it: still pending, never broadcast,
+ *                   or not this realm
+ *   - "UNAVAILABLE" the node couldn't be asked; this is NOT proof of absence
+ * Never used to confirm anything.
  */
-export async function reportedTxOutcome(deps: AuthDeps, reported: string | null | undefined): Promise<"FAILED" | "UNKNOWN"> {
+export type ReportedTxOutcome = "FAILED" | "CONFIRMED" | "UNKNOWN" | "UNAVAILABLE";
+
+export async function reportedTxOutcome(
+  deps: AuthDeps,
+  reported: string | null | undefined,
+): Promise<ReportedTxOutcome> {
   const claimed = normalizeTxHash(reported);
   if (!claimed || !deps.realm) return "UNKNOWN";
   try {
     const lookup = await deps.realm.getTx(claimed);
-    return lookup.found && !lookup.ok ? "FAILED" : "UNKNOWN";
+    if (!lookup.found) return "UNKNOWN";
+    return lookup.ok ? "CONFIRMED" : "FAILED";
   } catch (error) {
-    if (error instanceof RealmUnavailableError) return "UNKNOWN";
+    if (error instanceof RealmUnavailableError) return "UNAVAILABLE";
     throw error;
   }
 }

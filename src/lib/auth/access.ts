@@ -89,7 +89,6 @@ export const PERMISSIONS = [
   // Service officer
   "requests:read:assigned",
   "documents:review:assigned",
-  "requests:claim",
   "requests:transition",
   "queues:operate",
   "appointments:manage:department",
@@ -132,7 +131,6 @@ const OFFICER_PERMISSIONS: readonly Permission[] = [
   "services:browse",
   "requests:read:assigned",
   "documents:review:assigned",
-  "requests:claim",
   "requests:transition",
   "queues:operate",
   "appointments:manage:department",
@@ -148,8 +146,25 @@ const DEPARTMENT_ADMIN_PERMISSIONS: readonly Permission[] = [
   "verification:review",
 ];
 
+/**
+ * Institution administrators verify students, reject registrations, grant and
+ * revoke staff roles, configure the institution and suspend accounts. They are
+ * NOT request handlers (authz.gno mustRequestHandler) and cannot assign
+ * requests (mustDepartmentAdminOf is DEPARTMENT_ADMIN of that department
+ * only), so the request-processing permissions of the department roles are
+ * deliberately absent here. They keep read-only oversight of requests.
+ */
 const INSTITUTION_ADMIN_PERMISSIONS: readonly Permission[] = [
-  ...DEPARTMENT_ADMIN_PERMISSIONS,
+  "profile:read:own",
+  "notifications:read:own",
+  "services:browse",
+  // Read-only, institution-wide oversight in the staff portal (request:read).
+  "requests:read:assigned",
+  "department:manage",
+  "department:officers:assign",
+  "department:workload:read",
+  "department:performance:read",
+  "verification:review",
   "institution:configure",
   "staff:grant",
   "staff:revoke",

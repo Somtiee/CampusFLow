@@ -72,7 +72,8 @@ export async function loadStaffDashboard(p: Principal): Promise<StaffDashboardDa
   const role = p.accessState;
   if (role !== "SERVICE_OFFICER" && role !== "DEPARTMENT_ADMIN" && role !== "INSTITUTION_ADMIN") throw new Error("FORBIDDEN");
   const store = getIdentityStore();
-  const reviewer = role === "DEPARTMENT_ADMIN";
+  // Student verification is VerifyStudent on the realm: institution admins only.
+  const reviewer = role === "INSTITUTION_ADMIN";
   const [name, departments, pending, overview] = await Promise.all([
     firstName(p.address),
     settle(() => store.listDepartments()),

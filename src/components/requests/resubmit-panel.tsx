@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { UploadedDocument } from "@/components/documents/document-uploader";
 import { ServiceForm } from "@/components/requests/service-form";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody } from "@/components/ui/card";
 import type { RequestServiceCode } from "@/lib/services/catalogue";
+import type { DocumentRequirement } from "@/lib/services/requirements";
 import { OwnerTxStatus } from "./owner-tx-status";
 import { useOwnerAction } from "./use-owner-action";
 
@@ -17,14 +19,19 @@ import { useOwnerAction } from "./use-owner-action";
  * resubmission that was prepared but not yet seen on the realm.
  */
 export function ResubmitPanel({
-  requestId, serviceCode, pendingActionId,
+  requestId, serviceCode, pendingActionId, requirements = [], existingDocuments = [],
 }: {
   requestId: string;
   serviceCode: RequestServiceCode;
   pendingActionId: string | null;
+  requirements?: readonly DocumentRequirement[];
+  /** Documents already attached to the request (they stay usable evidence). */
+  existingDocuments?: readonly UploadedDocument[];
 }) {
   const tx = useOwnerAction(`/api/requests/${requestId}/resubmit`);
   const checked = useRef(false);
+  const [documents, setDocuments] = useState<UploadedDocument[]>([...existingDocuments]);
+  const [uploading, setUploading] = useState(false);
 
   // An earlier resubmission may already be on the realm: ask before offering anything else.
   useEffect(() => {
@@ -70,8 +77,17 @@ export function ResubmitPanel({
         {showForm && (
           <ServiceForm
             serviceCode={serviceCode}
-            disabled={busy}
-            onSubmit={async (payload) => { await tx.prepare({ serviceCode, payload }); }}
+            requirements={requirements}
+            documents={documents}
+            onDocumentsChange={setDocuments}
+            onDocumentsUploadingChange={setUploading}
+            disabled={busy || uploading}
+            onSubmit={async (payload, documentIds) => {
+              // Documents already attached to this request stay attached; the
+              // revision carries the full evidence set and the server attaches
+              // any newly uploaded ids when the realm confirms the resubmission.
+              await tx.prepare({ serviceCode, payload, documentIds });
+            }}
           />
         )}
       </CardBody>

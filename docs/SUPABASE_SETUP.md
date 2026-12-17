@@ -12,6 +12,9 @@ See [AUTH_DATA_ARCHITECTURE.md](AUTH_DATA_ARCHITECTURE.md) for why.
 |---|---|
 | `supabase/migrations/20261208000100_identity_foundation.sql` | Prompt 02: wallets, challenges, sessions, the original verification requests |
 | `supabase/migrations/20261210000100_wallet_auth_data_model.sql` | Prompt 05: the data model, auth hardening, chain-membership mirror, documents and buckets (evolves the first migration) |
+| `supabase/migrations/20261217000100_admin_console.sql` | Prompt 05 admin console: catalogue metadata, requirements, management RPCs |
+| `supabase/migrations/20261218000100_document_management.sql` | Document catalogue links, requirement validation, removal rules, missing-evidence records, private bucket re-assertion |
+| `supabase/migrations/20261218000200_request_documents_enforcement.sql` | Submission/resubmission document enforcement and per-revision attachments |
 | `supabase/seed.sql` | Local reference data: departments, services, requirements. **No wallets, no roles.** |
 | `supabase/config.toml` | Supabase CLI local stack. Auth disabled; the four private buckets are declared. |
 

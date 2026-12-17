@@ -3,12 +3,14 @@ import { canonicalJson, computeCommitment, generateCommitmentSalt } from "@/lib/
 import { randomBytes, toHex } from "@/lib/security/encoding";
 import {
   REQUEST_SERVICE_CODES,
-  servicePayloadSchemas,
+  SERVICE_CODE_PATTERN,
+  serviceSchemaFor,
   type RequestServiceCode,
 } from "@/lib/services/catalogue";
 import { RealmUnavailableError, type ChainRequest } from "@/lib/gno/realm-reader";
 import type { OwnerActionKind } from "@/lib/identity/store";
 import { authorize } from "./authorize";
+import { apiError, type ApiErrorCode } from "./api-errors";
 import { readFullHistory, syncRequestFromChain } from "./request-sync";
 import { correlateEntryTx, locateEntryTx, reportedTxOutcome, TX_MISMATCH_CODE } from "./tx-correlation";
 import { audit, authenticate, checkMutation, denied, fail, rateLimited } from "./handler-kit";
@@ -64,11 +66,62 @@ async function gasPrice(deps: AuthDeps) {
   catch { return null; }
 }
 
+/**
+ * TX_FAILED is the one failure after which a retry may sign the same call
+ * again. The retry still needs the chain's current gas price (never a guessed
+ * fee), so the failure carries it the same way CHAIN_REQUEST_ABSENT does.
+ */
+async function txFailed(deps: AuthDeps): Promise<HandlerResult> {
+  return { status: 409, body: { ...apiError("TX_FAILED"), gasPrice: await gasPrice(deps) } };
+}
+
 const submitBodySchema = z.object({
-  serviceCode: z.enum(REQUEST_SERVICE_CODES),
+  // Any catalogue service code: the seeded ones and those created through the
+  // administration console (CreateService). The realm checks existence/active.
+  serviceCode: z.string().trim().regex(SERVICE_CODE_PATTERN),
   payload: z.unknown(),
   documentIds: z.array(z.string().uuid()).max(5).default([]),
 });
+
+/** documentIds echoed inside a parsed payload, or null when the schema has none. */
+function payloadDocumentIds(payload: unknown): string[] | null {
+  if (!payload || typeof payload !== "object" || !("documentIds" in payload)) return null;
+  const ids = (payload as { documentIds?: unknown }).documentIds;
+  return Array.isArray(ids) ? ids.map(String) : [];
+}
+
+function sameIdSet(a: readonly string[], b: readonly string[]): boolean {
+  const left = [...new Set(a)].sort();
+  const right = [...new Set(b)].sort();
+  return left.length === right.length && left.every((v, i) => v === right[i]);
+}
+
+function documentError(result: { reason?: string; missing?: { code: string; label: string }[] }): HandlerResult {
+  const reason = result.reason ?? "INVALID_REQUEST";
+  const status = reason === "DOCUMENT_NOT_FOUND" || reason === "NOT_FOUND" ? 404
+    : reason === "DOCUMENT_IN_USE" || reason === "DUPLICATE" ? 409
+    : reason === "ACCOUNT_INACTIVE" ? 403
+    : reason === "REQUEST_ALREADY_OPEN" ? 409
+    : reason === "UNKNOWN_SERVICE" ? 422
+    : 422;
+  const map: Record<string, ApiErrorCode> = {
+    DOCUMENT_NOT_FOUND: "NOT_FOUND",
+    DOCUMENT_IN_USE: "DOCUMENT_IN_USE",
+    DOCUMENT_MISMATCH: "DOCUMENT_MISMATCH",
+    REQUIRED_DOCUMENTS_MISSING: "REQUIRED_DOCUMENTS_MISSING",
+    INVALID_REQUEST: "INVALID_REQUEST",
+    UNKNOWN_SERVICE: "UNKNOWN_SERVICE",
+    ACCOUNT_INACTIVE: "ACCOUNT_INACTIVE",
+    REQUEST_ALREADY_OPEN: "REQUEST_ALREADY_OPEN",
+    DUPLICATE: "DUPLICATE",
+  };
+  const code = map[reason] ?? "INVALID_REQUEST";
+  const body = fail(status, code, reason === "REQUIRED_DOCUMENTS_MISSING"
+    ? { documents: "Upload the documents this service requires before submitting." }
+    : undefined);
+  const missing = result.missing && result.missing.length > 0 ? { missing: result.missing } : {};
+  return { ...body, body: { ...(body.body as object), ...missing } };
+}
 
 // ── POST /api/requests ──────────────────────────────────────────────────────
 export async function handleSubmitRequest(
@@ -93,12 +146,18 @@ export async function handleSubmitRequest(
     return fail(422, "INVALID_REQUEST", fields);
   }
   const code = parsed.data.serviceCode as RequestServiceCode;
-  const schema = servicePayloadSchemas[code];
+  const schema = serviceSchemaFor(code);
   const payloadParsed = schema.safeParse(parsed.data.payload);
   if (!payloadParsed.success) {
     const fields: Record<string, string> = {};
     for (const issue of payloadParsed.error.issues) fields[issue.path.join(".") || "_"] = issue.message;
     return fail(422, "INVALID_REQUEST", fields);
+  }
+  // Services whose form schema carries documentIds commit to that list; it
+  // must be the same set as the attached documents.
+  const inPayload = payloadDocumentIds(payloadParsed.data);
+  if (inPayload !== null && !sameIdSet(inPayload, parsed.data.documentIds)) {
+    return fail(422, "DOCUMENT_MISMATCH");
   }
 
   if (await rateLimited(deps, `request:submit:${p.address}`, 3600, 10)) return fail(429, "RATE_LIMITED");
@@ -116,8 +175,11 @@ export async function handleSubmitRequest(
     documentIds: parsed.data.documentIds,
   });
   if (!result.ok) {
-    const status = result.reason === "ACCOUNT_INACTIVE" ? 403 : result.reason === "REQUEST_ALREADY_OPEN" ? 409 : 400;
-    return fail(status, result.reason === "DOCUMENT_NOT_FOUND" ? "NOT_FOUND" : result.reason);
+    if (result.reason === "ACCOUNT_INACTIVE" || result.reason === "REQUEST_ALREADY_OPEN" || result.reason === "UNKNOWN_SERVICE" || result.reason === "DUPLICATE") {
+      const status = result.reason === "ACCOUNT_INACTIVE" ? 403 : result.reason === "REQUEST_ALREADY_OPEN" ? 409 : 400;
+      return fail(status, result.reason);
+    }
+    return documentError(result);
   }
 
   await audit(deps, p, "request:submit", "service_request", id, { allowed: true });
@@ -160,9 +222,28 @@ export async function handleConfirmRequestAnchor(
     entry = chain ? await deps.realm.getAuditEntry(chain.createdSeq) : null;
   } catch (e) { if (e instanceof RealmUnavailableError) return fail(503, "CHAIN_UNAVAILABLE"); throw e; }
   if (!chain || !entry) {
-    // Not on the realm. If Adena reported a hash, the node may say it failed.
+    // Not on the realm. Only a definitive answer may tell the client it is
+    // safe to re-send the SAME call; anything uncertain keeps the pending
+    // state. The realm's absence is reported separately from a mismatch or
+    // an unreachable node (a transient error is never proof of absence).
     const outcome = await reportedTxOutcome(deps, parsed.data.txHash);
-    return fail(409, outcome === "FAILED" ? "TX_FAILED" : "CHAIN_STATE_MISMATCH");
+    if (outcome === "FAILED") return txFailed(deps);
+    if (outcome === "CONFIRMED") return fail(409, "CHAIN_STATE_MISMATCH");
+    if (outcome === "UNAVAILABLE") return fail(503, "CHAIN_UNAVAILABLE");
+    if (!chain) {
+      // The realm answered and holds no request with this id. If a hash was
+      // reported, the node may simply not have indexed it yet (still pending),
+      // so that stays a mismatch. Without any reported hash, absence is the
+      // authoritative answer a retry may act on. Include the current gas price
+      // so the client can rebuild the fee without guessing; the retry reuses
+      // the original id and commitment.
+      if (parsed.data.txHash) return fail(409, "CHAIN_STATE_MISMATCH");
+      return {
+        status: 409,
+        body: { ...apiError("CHAIN_REQUEST_ABSENT"), gasPrice: await gasPrice(deps) },
+      };
+    }
+    return fail(409, "CHAIN_STATE_MISMATCH");
   }
   if (chain.owner !== p.address) return fail(409, "CHAIN_STATE_MISMATCH");
   if (chain.commitment !== existing.commitment) return fail(409, "CHAIN_STATE_MISMATCH");
@@ -225,9 +306,12 @@ async function confirmOwnerAction(
   const entry = history.find((e) => e.action === kind && e.actor === p.address && e.commitment === (action.commitment ?? ""));
   if (!entry) {
     // Nothing on the realm: the confirmed request is untouched. Say whether
-    // the node holds the reported transaction as failed.
+    // the node holds the reported transaction as failed. An unreachable node
+    // is reported as such, never as proof that nothing was written.
     const outcome = await reportedTxOutcome(deps, reported);
-    return fail(409, outcome === "FAILED" ? "TX_FAILED" : "CHAIN_STATE_MISMATCH");
+    if (outcome === "FAILED") return txFailed(deps);
+    if (outcome === "UNAVAILABLE") return fail(503, "CHAIN_UNAVAILABLE");
+    return fail(409, "CHAIN_STATE_MISMATCH");
   }
   const tx = await correlateEntryTx(deps, entry, reported);
   if (tx.status === "MISMATCH") {
@@ -322,6 +406,7 @@ const resubmitBodySchema = z.union([
     // Accepted for compatibility; the request's own service decides the schema.
     serviceCode: z.enum(REQUEST_SERVICE_CODES).optional(),
     payload: z.unknown(),
+    documentIds: z.array(z.string().uuid()).max(5).default([]),
   }),
   ownerStep,
 ]);
@@ -349,7 +434,7 @@ export async function handleResubmitRequest(
   if (!existing.chain_confirmed_at) return fail(409, "NOT_ANCHORED");
   if (!deps.realm) return fail(503, "REALM_NOT_CONFIGURED");
   const code = existing.service_code as RequestServiceCode;
-  const schema = servicePayloadSchemas[code];
+  const schema = serviceSchemaFor(code);
   if (!schema) return fail(422, "INVALID_REQUEST");
   if (input.serviceCode && input.serviceCode !== code) return fail(422, "INVALID_REQUEST", { serviceCode: "Doesn't match this request" });
   const payloadParsed = schema.safeParse(input.payload);
@@ -358,6 +443,10 @@ export async function handleResubmitRequest(
     for (const issue of payloadParsed.error.issues) fields[issue.path.join(".") || "_"] = issue.message;
     return fail(422, "INVALID_REQUEST", fields);
   }
+  const inPayload = payloadDocumentIds(payloadParsed.data);
+  if (inPayload !== null && !sameIdSet(inPayload, input.documentIds)) {
+    return fail(422, "DOCUMENT_MISMATCH");
+  }
 
   const current = await currentChain(deps, id, existing.chain_updated_seq);
   if ("result" in current) return current.result;
@@ -365,14 +454,22 @@ export async function handleResubmitRequest(
   if (current.chain.status !== "NEEDS_INFORMATION") return fail(409, "NOT_RESUBMITTABLE");
 
   // New revision: fresh salt and commitment, held as PENDING. The confirmed
-  // status, commitment and previous revision stay exactly as they are.
+  // status, commitment and previous revision stay exactly as they are. Any
+  // new documents are attached only after the realm confirms the revision.
   const salt = generateCommitmentSalt();
   const commitment = await computeCommitment(COMMITMENT_KIND, payloadParsed.data as never, salt);
   const canonical = JSON.parse(canonicalJson(payloadParsed.data as never)) as unknown;
   const prepared = await deps.store.ownerPrepareAction({
     owner: p.address, id, action: "RESUBMIT", commitment, saltHex: toHex(salt), payload: canonical, reason: null,
+    documentIds: input.documentIds,
   });
-  if (!prepared.ok) return fail(prepared.reason === "NOT_FOUND" ? 404 : 409, prepared.reason);
+  if (!prepared.ok) {
+    if (prepared.reason === "NOT_FOUND") return fail(404, "NOT_FOUND");
+    if (prepared.reason === "NOT_ANCHORED" || prepared.reason === "NOT_RESUBMITTABLE" || prepared.reason === "NOT_CANCELLABLE" || prepared.reason === "DUPLICATE") {
+      return fail(409, prepared.reason);
+    }
+    return documentError(prepared);
+  }
   const committed = prepared.commitment ?? commitment;
   await audit(deps, p, "request:resubmit:prepare", "service_request", id, { allowed: true });
   return {

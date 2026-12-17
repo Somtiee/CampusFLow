@@ -62,9 +62,14 @@ export function AdminDashboard({ data }: { data: AdminDashboardData }) {
         title="Institution overview"
         description="Identity, roles and departments across CampusFlow."
         actions={
-          <ButtonLink href="/admin/staff" variant="secondary" trailingIcon={<ArrowRight className="size-4" />}>
-            Manage staff & roles
-          </ButtonLink>
+          <div className="flex flex-wrap gap-2">
+            <ButtonLink href="/admin/verifications" variant="secondary">
+              Student reviews
+            </ButtonLink>
+            <ButtonLink href="/admin/staff" variant="secondary" trailingIcon={<ArrowRight className="size-4" />}>
+              Manage staff & roles
+            </ButtonLink>
+          </div>
         }
       />
 
@@ -101,7 +106,14 @@ export function AdminDashboard({ data }: { data: AdminDashboardData }) {
               rowKey={(r) => r.id}
               empty={<EmptyState icon={UserCheck} compact title="All caught up" description="No verification requests are waiting." />}
               columns={[
-                { key: "wallet", header: "Wallet", primary: true, cell: (r) => <span className="font-mono text-sm">{shortenAddress(r.address, 6)}</span> },
+                {
+                  key: "wallet", header: "Wallet", primary: true,
+                  cell: (r) => (
+                    <ButtonLink href={`/admin/applications/${r.id}`} variant="link" className="font-mono text-sm">
+                      {shortenAddress(r.address, 6)}
+                    </ButtonLink>
+                  ),
+                },
                 {
                   key: "kind",
                   header: "Pathway",

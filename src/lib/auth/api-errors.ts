@@ -33,6 +33,8 @@ export const API_ERRORS = {
   REALM_NOT_CONFIGURED: "CampusFlow's on-chain registry isn't configured on this server yet.",
   CHAIN_UNAVAILABLE: "The Gno network couldn't be reached. Try again shortly.",
   CHAIN_STATE_MISMATCH: "The on-chain record doesn't match yet. Wait for the transaction to confirm and try again.",
+  CHAIN_REQUEST_ABSENT: "The realm doesn't hold this request yet. It can be registered safely; the same id and commitment are reused.",
+  CHAIN_REGISTRATION_ABSENT: "The realm holds no registration for this wallet. It can be registered safely; the same application and commitment are reused.",
   NOT_REGISTERED_ON_CHAIN: "This application hasn't been registered on-chain yet.",
   FILE_TOO_LARGE: "That file is too large.",
   UNSUPPORTED_FILE_TYPE: "Upload a PDF, JPEG, PNG or WebP file.",
@@ -41,6 +43,10 @@ export const API_ERRORS = {
   DUPLICATE: "That request already exists.",
   UNKNOWN_SERVICE: "That service isn't available.",
   DOCUMENT_NOT_FOUND: "One of the documents you attached isn't available.",
+  DOCUMENT_IN_USE: "That document is already attached to another request.",
+  DOCUMENT_MISMATCH: "That document isn't evidence for this service's configured requirements.",
+  DOCUMENT_COMMITTED: "This document is part of a confirmed request and can no longer be removed.",
+  REQUIRED_DOCUMENTS_MISSING: "Upload the documents this service requires before submitting.",
   NOT_ASSIGNEE: "This request is assigned to another officer.",
   INVALID_TRANSITION: "That action isn't available for this request's current status.",
   TERMINAL_STATE: "This request is closed and can't change any more.",
@@ -50,6 +56,18 @@ export const API_ERRORS = {
   TX_MISMATCH: "That transaction isn't the one that recorded this change on the realm, so it wasn't accepted.",
   TX_FAILED: "The transaction failed on chain. Nothing changed.",
   WALLET_HEADER_REQUIRED: "This request didn't say which wallet is connected. Reload the page and try again.",
+  // Administration management (Prompt 05)
+  WRONG_CATEGORY: "That account registered through a different pathway and can't hold this role.",
+  INVALID_STATE: "That account isn't in a state where this action is allowed.",
+  ROLE_IN_USE: "That account already holds a role. Revoke it before granting another.",
+  UNKNOWN_DEPARTMENT: "That department doesn't exist on the realm yet.",
+  DEPARTMENT_INACTIVE: "That department is inactive.",
+  INVALID_ROLE_CHANGE: "That role change isn't allowed from the account's current role.",
+  LAST_ADMIN: "You can't remove the last active institution administrator. Add another administrator first.",
+  CODE_EXISTS: "That code already exists. Choose a different code.",
+  CODE_INVALID: "Use 2–32 characters: A–Z, 0–9 and underscores, starting with a letter.",
+  SERVICE_EXISTS: "A service with that code already exists.",
+  DEPARTMENT_MISMATCH: "That service code already belongs to another department.",
 } as const;
 
 export type ApiErrorCode = keyof typeof API_ERRORS;

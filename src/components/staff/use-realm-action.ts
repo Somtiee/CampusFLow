@@ -5,7 +5,7 @@ import { useCallback, useState } from "react";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { ApiRequestError, fetchJson } from "@/lib/http/fetch-json";
 import type { StaffActionKind } from "@/lib/identity/store";
-import { feeFor, type Fee } from "@/lib/wallet/fee";
+import { feeFor, signableFee, type Fee } from "@/lib/wallet/fee";
 
 export { feeFor, type Fee };
 
@@ -87,8 +87,11 @@ export function useRealmAction(requestId: string) {
           });
           return;
         }
+        // Anything else (a network error, a 5xx, an unexpected code) means
+        // the confirmation may or may not have reached the realm. Keep the
+        // pending action so "Check the realm again" reconciles; never discard it.
         setStage({
-          kind: "failed", action, pending: null,
+          kind: "failed", action, pending: prepared,
           message: error instanceof Error ? error.message : "Couldn't verify the transaction.",
         });
         router.refresh();
@@ -105,7 +108,7 @@ export function useRealmAction(requestId: string) {
     setStage({ kind: "preparing", action });
     try {
       const prepared = await fetchJson<PreparedCall>(url, { method: "POST", body: { step: "prepare", action, ...input } });
-      setStage({ kind: "review", action, prepared, fee: feeFor(prepared.gasPrice) });
+      setStage({ kind: "review", action, prepared, fee: feeFor(prepared.call.func, prepared.gasPrice) });
     } catch (error) {
       setStage({
         kind: "failed", action, pending: null,
@@ -115,43 +118,62 @@ export function useRealmAction(requestId: string) {
     }
   }, [url]);
 
+  const step = useCallback((body: Record<string, unknown>) =>
+    fetchJson(url, { method: "POST", body }).catch(() => undefined), [url]);
+
   const sign = useCallback(async () => {
     if (stage.kind !== "review") return;
     const { action, prepared, fee } = stage;
+    // No safe fee (unreadable gas price or unmeasured function): do not open
+    // Adena with a guessed value. The prepared action remains pending.
+    const signable = signableFee(fee);
+    if (!signable.ok) {
+      setStage({ kind: "failed", action, pending: prepared, message: signable.message });
+      return;
+    }
+    // Record that the wallet is about to be asked. From this point on the
+    // action is NEVER destructively discarded: a late confirmation is
+    // reconciled to its original immutable message.
+    await step({ step: "awaiting", actionId: prepared.actionId });
     setStage({ kind: "signing", action, prepared, fee });
     const outcome = await wallet.doContract({
       caller: prepared.call.caller, pkgPath: prepared.call.pkgPath, func: prepared.call.func, args: prepared.call.args,
-      gasFee: fee.gasFee, gasWanted: fee.gasWanted,
+      gasFee: signable.gasFee, gasWanted: signable.gasWanted,
     });
     if (!outcome.ok) {
       if (outcome.reason !== "failed") {
-        // Definitely not broadcast: release the prepared action so nothing stays pending.
-        await fetchJson(url, { method: "POST", body: { step: "abandon", actionId: prepared.actionId } }).catch(() => undefined);
+        // Definitely not broadcast (e.g. the user declined in Adena): abandon.
+        await step({ step: "abandon", actionId: prepared.actionId, reason: "declined" });
         setStage({ kind: "failed", action, pending: null, message: WALLET_COPY[outcome.reason] ?? "Transaction not sent." });
         return;
       }
-      // "failed" can mean the broadcast errored after submission; let the realm decide.
+      // "failed" can mean the broadcast errored after submission: mark
+      // broadcast-unknown and let the realm decide on a later check.
+      await step({ step: "broadcast", actionId: prepared.actionId });
       setStage({
         kind: "failed", action, pending: prepared,
         message: outcome.message ? `Adena reported: ${outcome.message}` : "Adena couldn't broadcast the transaction.",
       });
       return;
     }
+    await step({ step: "broadcast", actionId: prepared.actionId, ...(outcome.hash ? { txHash: outcome.hash } : {}) });
     await confirm(action, prepared, outcome.hash);
-  }, [stage, wallet, url, confirm]);
+  }, [stage, wallet, step, confirm]);
 
   const cancel = useCallback(async () => {
     if (stage.kind === "review") {
-      await fetchJson(url, { method: "POST", body: { step: "abandon", actionId: stage.prepared.actionId } }).catch(() => undefined);
+      await step({ step: "abandon", actionId: stage.prepared.actionId, reason: "cancelled" });
     }
     setStage({ kind: "idle" });
-  }, [stage, url]);
+  }, [stage, step]);
 
   const discard = useCallback(async (actionId: string) => {
-    await fetchJson(url, { method: "POST", body: { step: "abandon", actionId } }).catch(() => undefined);
+    // The server preserves an action whose transaction may already exist;
+    // only one that was never signed is actually abandoned.
+    await step({ step: "abandon", actionId, reason: "cancelled" });
     setStage({ kind: "idle" });
     router.refresh();
-  }, [router, url]);
+  }, [router, step]);
 
   const recheck = useCallback(async () => {
     if (stage.kind !== "failed" || !stage.pending) return;

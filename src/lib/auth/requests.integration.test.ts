@@ -83,6 +83,73 @@ describe("submit + anchor", () => {
     expect((await handleConfirmRequestAnchor(h.deps, h.as(student.token), body.id, {})).status).toBe(200);
   });
 
+  it("reports authoritative absence separately from a mismatch, so a retry is safe", async () => {
+    const { student } = await submittedStudent(211);
+    const res = await handleSubmitRequest(h.deps, h.as(student.token), {
+      serviceCode: "TRANSCRIPT", payload: transcriptPayload(),
+    });
+    const body = res.body as { id: string; commitment: string };
+
+    // The realm answered and holds no request with this id: this is the ONLY
+    // state that lets the client re-send the same call.
+    const absent = await handleConfirmRequestAnchor(h.deps, h.as(student.token), body.id, {});
+    expect(absent.status).toBe(409);
+    expect(code(absent)).toBe("CHAIN_REQUEST_ABSENT");
+    // The gas price travels with it so the client never guesses a fee.
+    expect(absent.body).toHaveProperty("gasPrice");
+    expect((absent.body as { error: { code: string } }).error.code).toBe("CHAIN_REQUEST_ABSENT");
+
+    // Still absent on a second attempt: idempotent, no state is written.
+    expect(code(await handleConfirmRequestAnchor(h.deps, h.as(student.token), body.id, {}))).toBe("CHAIN_REQUEST_ABSENT");
+    const rows = await h.db.query<{ chain_confirmed_at: string | null }>(
+      "select chain_confirmed_at from service_requests where id = $1", [body.id]);
+    expect(rows.rows[0].chain_confirmed_at).toBeNull();
+  });
+
+  it("never treats a node outage as proof that the request is absent", async () => {
+    const { student } = await submittedStudent(212);
+    const res = await handleSubmitRequest(h.deps, h.as(student.token), {
+      serviceCode: "TRANSCRIPT", payload: transcriptPayload(),
+    });
+    const body = res.body as { id: string };
+
+    h.realm.available = false;
+    const offline = await handleConfirmRequestAnchor(h.deps, h.as(student.token), body.id, {});
+    expect(offline.status).toBe(503);
+    expect(code(offline)).toBe("CHAIN_UNAVAILABLE");
+    expect(code(offline)).not.toBe("CHAIN_REQUEST_ABSENT");
+  });
+
+  it("reports a failed on-chain transaction as retryable, but a successful stranger as a mismatch", async () => {
+    const { student } = await submittedStudent(213);
+    const res = await handleSubmitRequest(h.deps, h.as(student.token), {
+      serviceCode: "TRANSCRIPT", payload: transcriptPayload(),
+    });
+    const body = res.body as { id: string };
+
+    // A transaction the node recorded as failed wrote nothing: retryable.
+    // The failure carries the chain's current gas price so the retry can sign
+    // the same call again without ever guessing a fee.
+    h.realm.gasPrice = { amount: 1, denom: "ugnot", gas: 1000 };
+    const failed = await handleConfirmRequestAnchor(h.deps, h.as(student.token), body.id, { txHash: h.realm.failedTx() });
+    expect(code(failed)).toBe("TX_FAILED");
+    expect((failed.body as { gasPrice: unknown }).gasPrice).toEqual({ amount: 1, denom: "ugnot", gas: 1000 });
+    // When the chain has no gas price, the failure says so (null) — never a
+    // guessed 1 ugnot fee.
+    h.realm.gasPrice = null;
+    const failedNoPrice = await handleConfirmRequestAnchor(h.deps, h.as(student.token), body.id, { txHash: h.realm.failedTx() });
+    expect(code(failedNoPrice)).toBe("TX_FAILED");
+    expect((failedNoPrice.body as { gasPrice: unknown }).gasPrice).toBeNull();
+
+    // A successful transaction that isn't this request's proves nothing, so
+    // it must never be treated as absence (no blind resend).
+    const strangerHash = h.realm.lastTxHash();
+    const stranger = await h.realm.getTx(strangerHash);
+    expect(stranger.found && stranger.ok).toBe(true);
+    const mismatch = await handleConfirmRequestAnchor(h.deps, h.as(student.token), body.id, { txHash: strangerHash });
+    expect(code(mismatch)).toBe("CHAIN_STATE_MISMATCH");
+  });
+
   it("validates service-specific payloads and rejects unknown services", async () => {
     const { student } = await submittedStudent(202);
     // Bad transcript (POSTAL without recipient fields).

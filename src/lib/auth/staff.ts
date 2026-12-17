@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { RealmUnavailableError, type ChainRequest } from "@/lib/gno/realm-reader";
 import {
-  DOCUMENT_REVIEW_STATUSES,
   STAFF_ACTIONS,
   type StaffActionKind,
   type StaffInboxQuery,
@@ -9,7 +8,7 @@ import {
 } from "@/lib/identity/store";
 import { computeCommitment, generateCommitmentSalt } from "@/lib/security/commitment";
 import { toHex } from "@/lib/security/encoding";
-import { REQUEST_SERVICE_CODES } from "@/lib/services/catalogue";
+import { SERVICE_CODE_PATTERN } from "@/lib/services/catalogue";
 import { REQUEST_STATUSES } from "@/lib/services/status";
 import { isGnoAddress } from "@/lib/wallet/address";
 import { authorize } from "./authorize";
@@ -132,7 +131,7 @@ export function availableActions(p: Principal, chain: Pick<ChainRequest, "status
 // ── GET /api/staff/requests ─────────────────────────────────────────────────
 const inboxQuerySchema = z.object({
   q: z.string().trim().toUpperCase().regex(/^[A-Z0-9-]{0,64}$/).optional(),
-  service: z.enum(REQUEST_SERVICE_CODES).optional(),
+  service: z.string().trim().regex(SERVICE_CODE_PATTERN).optional(),
   status: z.enum(REQUEST_STATUSES).optional(),
   department: z.string().regex(/^[A-Z][A-Z0-9_]{1,31}$/).optional(),
   assignment: z.enum(["ANY", "ME", "UNASSIGNED"]).optional(),
@@ -237,7 +236,10 @@ const actionBody = z.discriminatedUnion("step", [
     officer: z.string().optional(),
   }),
   z.object({ step: z.literal("confirm"), actionId: z.uuid(), txHash: z.string().regex(TX_HASH).optional() }),
-  z.object({ step: z.literal("abandon"), actionId: z.uuid() }),
+  z.object({ step: z.literal("abandon"), actionId: z.uuid(), reason: z.enum(["declined", "cancelled"]).optional() }),
+  z.object({ step: z.literal("awaiting"), actionId: z.uuid() }),
+  z.object({ step: z.literal("broadcast"), actionId: z.uuid(), txHash: z.string().regex(TX_HASH).optional() }),
+  z.object({ step: z.literal("failed"), actionId: z.uuid(), txHash: z.string().regex(TX_HASH).optional() }),
 ]);
 
 const MIN_EXPLANATION = 10;
@@ -259,8 +261,24 @@ export async function handleStaffAction(deps: AuthDeps, ctx: RequestContext, id:
   const input = parsed.data;
 
   if (input.step === "abandon") {
-    const r = await deps.store.staffAbandonAction(p.address, input.actionId);
-    return r.ok ? { status: 200, body: { abandoned: true } } : fail(404, "NOT_FOUND");
+    // Only an action whose wallet never signed can be truly abandoned. An
+    // action in AWAITING_SIGNATURE/BROADCAST_UNKNOWN is preserved as
+    // SUPERSEDED for reconciliation instead of being destructively discarded.
+    const r = await deps.store.staffAbandonAction(p.address, input.actionId, input.reason);
+    if (!r.ok) return fail(404, "NOT_FOUND");
+    return { status: 200, body: { abandoned: true, preserved: r.preserved ?? false } };
+  }
+  if (input.step === "awaiting") {
+    const r = await deps.store.staffMarkPhase(p.address, input.actionId, "AWAITING_SIGNATURE");
+    return r.ok ? { status: 200, body: { phase: r.phase } } : fail(404, "NOT_FOUND");
+  }
+  if (input.step === "broadcast") {
+    const r = await deps.store.staffMarkPhase(p.address, input.actionId, "BROADCAST_UNKNOWN", input.txHash ?? null);
+    return r.ok ? { status: 200, body: { phase: r.phase } } : fail(404, "NOT_FOUND");
+  }
+  if (input.step === "failed") {
+    const r = await deps.store.staffMarkPhase(p.address, input.actionId, "FAILED", input.txHash ?? null);
+    return r.ok ? { status: 200, body: { phase: r.phase } } : fail(409, "NOT_FOUND");
   }
   if (input.step === "confirm") return confirmAction(deps, p, id, input.actionId, input.txHash ?? null);
 
@@ -346,6 +364,8 @@ export async function handleStaffAction(deps: AuthDeps, ctx: RequestContext, id:
     body: {
       actionId: prepared.id,
       reused: prepared.reused,
+      version: prepared.version,
+      commitment: prepared.commitment,
       expected: { from, to },
       call: { pkgPath: deps.realm.realmPath, func: spec.func, args, caller: p.address },
       network: { chainId: deps.chainId },
@@ -357,28 +377,26 @@ export async function handleStaffAction(deps: AuthDeps, ctx: RequestContext, id:
 async function confirmAction(deps: AuthDeps, p: Principal, id: string, actionId: string, tx: string | null): Promise<HandlerResult> {
   const action = await deps.store.staffGetAction(p.address, actionId);
   if (!action || action.request_id !== id) return fail(404, "NOT_FOUND");
-  if (action.state === "ABANDONED" || action.state === "SUPERSEDED") return fail(409, "ACTION_SUPERSEDED");
   if (!deps.realm) return fail(503, "REALM_NOT_CONFIGURED");
+  // Already confirmed: return the same result again (idempotent).
+  if (action.state === "CONFIRMED" && action.chain_seq !== null) return confirmedResponse(deps, p, id, action);
 
-  if (action.state === "PREPARED") {
-    const row = await deps.store.staffGetRequest(p.address, id);
-    if (!row) return fail(404, "NOT_FOUND");
-    // The realm entry for exactly this transaction: not yet projected, by
-    // this wallet, this action, this commitment (and, for ASSIGN, officer).
-    let history;
-    try { history = await readFullHistory(deps, id); }
-    catch (error) { if (error instanceof RealmUnavailableError) return fail(503, "CHAIN_UNAVAILABLE"); throw error; }
-    const entry = history.find(
-      (e) =>
-        e.seq > (row.chain_updated_seq ?? 0) && e.actor === p.address && e.action === action.action &&
-        e.commitment === (action.commitment ?? "") &&
-        (action.action !== "ASSIGN" || e.target === "" || e.target === action.target),
-    );
-    if (!entry) {
-      // Not on the realm: still pending, nothing changed. Report a failed tx if the node holds one.
-      const outcome = await reportedTxOutcome(deps, tx);
-      return fail(409, outcome === "FAILED" ? "TX_FAILED" : "CHAIN_STATE_MISMATCH");
-    }
+  // The realm is always re-read for an action that may still be on chain,
+  // including a SUPERSEDED / EXPIRED / FAILED / ABANDONED one whose payment
+  // may have landed late. A late confirmation is reconciled to its original
+  // immutable action; its message is released only when the chain shows it.
+  const row = await deps.store.staffGetRequest(p.address, id);
+  if (!row) return fail(404, "NOT_FOUND");
+  let history;
+  try { history = await readFullHistory(deps, id); }
+  catch (error) { if (error instanceof RealmUnavailableError) return fail(503, "CHAIN_UNAVAILABLE"); throw error; }
+  const entry = history.find(
+    (e) =>
+      e.seq > (row.chain_updated_seq ?? 0) && e.actor === p.address && e.action === action.action &&
+      e.commitment === (action.commitment ?? "") &&
+      (action.action !== "ASSIGN" || e.target === "" || e.target === action.target),
+  );
+  if (entry) {
     const correlation = await correlateEntryTx(deps, entry, tx);
     if (correlation.status === "MISMATCH") {
       await audit(deps, p, `request:${action.action.toLowerCase()}:confirm`, "service_request", id, {
@@ -389,14 +407,34 @@ async function confirmAction(deps: AuthDeps, p: Principal, id: string, actionId:
     const verified = new Map(correlation.hash ? [[entry.seq, correlation.hash]] : []);
     const sync = await syncRequestFromChain(deps, id, row.chain_updated_seq, verified);
     if (!sync.ok) return fail(503, "CHAIN_UNAVAILABLE");
+  } else {
+    const outcome = await reportedTxOutcome(deps, tx);
+    if (outcome === "FAILED") {
+      // The node holds the transaction as failed: nothing changed on chain.
+      if (!["ABANDONED", "SUPERSEDED", "EXPIRED"].includes(action.state)) {
+        await deps.store.staffMarkPhase(p.address, actionId, "FAILED", tx);
+      }
+      return fail(409, "TX_FAILED");
+    }
+    if (outcome === "UNAVAILABLE") return fail(503, "CHAIN_UNAVAILABLE");
+    // Still pending or never broadcast: nothing changes here. A hash that the
+    // node reports as successful but which wrote no matching entry is a
+    // mismatch, never a reason to re-send or to release a message.
+    if (outcome === "CONFIRMED") return fail(409, TX_MISMATCH_CODE);
+    if (action.state === "ABANDONED" || action.state === "SUPERSEDED" || action.state === "EXPIRED") {
+      return fail(409, "ACTION_SUPERSEDED");
+    }
+    return fail(409, "CHAIN_STATE_MISMATCH");
   }
+
   const after = await deps.store.staffGetAction(p.address, actionId);
   if (!after) return fail(404, "NOT_FOUND");
-  if (after.state === "SUPERSEDED" || after.state === "ABANDONED") return fail(409, "ACTION_SUPERSEDED");
-  // Not on the realm yet: still pending. The browser may ask again; nothing is re-broadcast.
   if (after.state !== "CONFIRMED" || after.chain_seq === null) return fail(409, "CHAIN_STATE_MISMATCH");
+  return confirmedResponse(deps, p, id, after);
+}
 
-  const entry = await deps.realm.getAuditEntry(after.chain_seq).catch(() => null);
+async function confirmedResponse(deps: AuthDeps, p: Principal, id: string, after: NonNullable<Awaited<ReturnType<typeof deps.store.staffGetAction>>>): Promise<HandlerResult> {
+  const entry = await deps.realm!.getAuditEntry(after.chain_seq as number).catch(() => null);
   await audit(deps, p, `request:${after.action.toLowerCase()}:confirm`, "service_request", id, { allowed: true });
   return {
     status: 200,
@@ -441,7 +479,7 @@ export async function handleStaffAddNote(deps: AuthDeps, ctx: RequestContext, id
 
 // ── POST /api/staff/requests/[id]/documents/[documentId]/review ─────────────
 const reviewBody = z.object({
-  status: z.enum(DOCUMENT_REVIEW_STATUSES),
+  status: z.enum(["ACCEPTED", "REJECTED", "NEEDS_REPLACEMENT"]),
   note: z.string().trim().min(1).max(1000).optional(),
 });
 
@@ -464,6 +502,39 @@ export async function handleStaffReviewDocument(
     actor: auth.principal.address, id, documentId, status: parsed.data.status, note: parsed.data.note ?? null,
   });
   if (!r.ok) return fail(404, r.reason === "DOCUMENT_NOT_FOUND" ? "DOCUMENT_NOT_FOUND" : "NOT_FOUND");
+  return { status: 201, body: { id: r.id } };
+}
+
+// ── POST /api/staff/requests/[id]/documents/missing ─────────────────────────
+const missingEvidenceBody = z.object({
+  requirementCode: z.string().trim().regex(SERVICE_CODE_PATTERN),
+  note: z.string().trim().min(1).max(1000),
+});
+
+/**
+ * Records that a configured requirement's evidence is missing. The note is
+ * staff-only; the student learns what is missing through a student-facing
+ * request-information message or the document's review status.
+ */
+export async function handleStaffRequestMissingEvidence(
+  deps: AuthDeps, ctx: RequestContext, id: string, body: unknown,
+): Promise<HandlerResult> {
+  const bad = checkMutation(deps, ctx);
+  if (bad) return bad;
+  const parsed = missingEvidenceBody.safeParse(body);
+  if (!parsed.success) {
+    const fields: Record<string, string> = {};
+    for (const issue of parsed.error.issues) fields[issue.path.join(".") || "_"] = issue.message;
+    return fail(422, "INVALID_REQUEST", fields);
+  }
+  const auth = await staffPrincipal(deps, ctx);
+  if ("result" in auth) return auth.result;
+  const scope = await workScope(deps, auth.principal, id, "document:missing");
+  if ("result" in scope) return scope.result;
+  const r = await deps.store.staffRequestMissingEvidence({
+    actor: auth.principal.address, id, requirementCode: parsed.data.requirementCode, note: parsed.data.note,
+  });
+  if (!r.ok) return fail(r.reason === "NOT_FOUND" ? 404 : 422, r.reason === "NOT_FOUND" ? "NOT_FOUND" : "INVALID_REQUEST");
   return { status: 201, body: { id: r.id } };
 }
 

@@ -33,13 +33,13 @@ officer; **dept** = the actor's departments; **inst** = institution-wide.
 | requests:read/cancel/resubmit:own | | | ✓ | | | | |
 | queue:ticket:own, appointments:manage:own | | | ✓ | | | | |
 | notifications:read:own | | | ✓ | ✓ | ✓ | ✓ | |
-| requests:read:assigned, documents:review:assigned | | | | ✓ | ✓ (dept) | ✓ (inst) | |
-| requests:claim, requests:transition | | | | ✓ | ✓ | ✓ | |
-| queues:operate, appointments:manage:department | | | | ✓ | ✓ | ✓ | |
-| requests:assign | | | | | ✓ (dept) | ✓ | |
+| requests:read:assigned | | | | ✓ | ✓ | ✓ (inst, read-only oversight) | |
+| documents:review:assigned | | | | ✓ | ✓ (dept) | | |
+| requests:transition, queues:operate, appointments:manage:department | | | | ✓ | ✓ | | |
+| requests:assign | | | | | ✓ (dept) | | |
 | department:manage, department:officers:assign | | | | | ✓ (dept) | ✓ | |
 | department:workload/performance:read | | | | | ✓ (dept) | ✓ | |
-| verification:review | | | | | ✓ (dept) | ✓ | |
+| verification:review | | | | | ✓ (staff apps, own dept) | ✓ | |
 | institution:configure, services:configure, departments:manage | | | | | | ✓ | |
 | staff:grant, staff:revoke, accounts:suspend | | | | | | ✓ | |
 | institution:operations:read, analytics:read:institution, audit:read | | | | | | ✓ | |
@@ -83,10 +83,14 @@ admins may still act. Nobody handles their own request (`ERR_SELF_ACTION`). COMP
 and CANCELLED are terminal (`ERR_TERMINAL_STATE`). The assignee must be an active service officer
 of the same department; service officers cannot assign, including to themselves.
 
-**Institution admins** have `requests:transition` and `requests:assign` in the matrix above for
-historical reasons, but the realm does not make them handlers or assigners. CampusFlow follows the
-realm: they get read-only, institution-wide oversight in the staff portal (`/staff`, linked as
-"Operations" from `/admin`) and every action control is withheld from them.
+**Institution admins** read every request for oversight but are not request handlers or
+assigners on the realm, so the permission matrix withholds `requests:transition`,
+`requests:assign` and the other department request-processing permissions from them. CampusFlow
+follows the realm: they get read-only, institution-wide oversight in the staff portal
+(`/staff`, linked as "Operations" from `/admin`) and every action control is withheld from them.
+The student-verification review queue on the staff dashboard is shown to institution admins only
+(`VerifyStudent` is `mustInstitutionAdmin`); department admins review staff applications for
+their own department (`GrantServiceOfficer`, `RejectRegistration` for unregistered applicants).
 
 Every on-chain transition is in the realm's hash-linked audit log. Internal notes and document
 reviews are private, off-chain records and are labelled as such everywhere they appear.

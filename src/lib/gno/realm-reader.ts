@@ -75,6 +75,36 @@ export const chainRequestSchema = z.object({
 });
 export type ChainRequest = z.infer<typeof chainRequestSchema>;
 
+/** GetDepartment(code) JSON (queries.gno). */
+export const chainDepartmentSchema = z.object({
+  code: z.string(),
+  active: z.boolean(),
+  createdSeq: z.number().int().nonnegative(),
+  updatedSeq: z.number().int().nonnegative(),
+});
+export type ChainDepartment = z.infer<typeof chainDepartmentSchema>;
+
+/** GetService(code) JSON (queries.gno). */
+export const chainServiceSchema = z.object({
+  code: z.string(),
+  department: z.string(),
+  active: z.boolean(),
+  createdSeq: z.number().int().nonnegative(),
+  updatedSeq: z.number().int().nonnegative(),
+});
+export type ChainService = z.infer<typeof chainServiceSchema>;
+
+/** GetStats() JSON (queries.gno). */
+export const chainStatsSchema = z.object({
+  accounts: z.number().int().nonnegative(),
+  requests: z.number().int().nonnegative(),
+  departments: z.number().int().nonnegative(),
+  services: z.number().int().nonnegative(),
+  activeInstitutionAdmins: z.number().int().nonnegative(),
+  seq: z.number().int().nonnegative(),
+});
+export type ChainStats = z.infer<typeof chainStatsSchema>;
+
 /** GetAuditEntry(seq) JSON (queries.gno auditJSON). */
 export const chainAuditEntrySchema = z.object({
   seq: z.number().int().nonnegative(),
@@ -128,6 +158,14 @@ export interface RealmReader {
   getRequest(id: string): Promise<ChainRequest | null>;
   verifyRequestCommitment(id: string, commitment: string): Promise<boolean>;
   getRequestHistory(id: string, offset: number, limit: number): Promise<ChainAuditEntry[]>;
+  /** Identity audit entries of one account, oldest first. */
+  getAccountHistory(address: string, offset: number, limit: number): Promise<ChainAuditEntry[]>;
+  /** The department as the realm holds it, or null when it doesn't exist. */
+  getDepartment(code: string): Promise<ChainDepartment | null>;
+  /** The service as the realm holds it, or null when it doesn't exist. */
+  getService(code: string): Promise<ChainService | null>;
+  /** Non-sensitive counters, including the active institution admin count. */
+  getStats(): Promise<ChainStats | null>;
   /** Recomputes the hashes of entries fromSeq..fromSeq+count-1 (count 1-50) and checks their links. */
   verifyAuditChain(fromSeq: number, count: number): Promise<boolean>;
   /** The chain's minimum gas price (auth/gasprice), or null when the chain reports none. */
@@ -136,9 +174,10 @@ export interface RealmReader {
    * The hash (64 lowercase hex) of the successful transaction that wrote
    * audit entry `seq`, found by reading the block at `height` from the node:
    * the transaction whose CampusFlowAudit event from this realm carries that
-   * sequence number. Null when the node doesn't hold it.
+   * sequence number (and, when `expectedHash` is given, the entry's own audit
+   * hash). Null when the node doesn't hold it.
    */
-  findAuditTx(seq: number, height: number): Promise<string | null>;
+  findAuditTx(seq: number, height: number, expectedHash?: string): Promise<string | null>;
   /** Looks a transaction up by hash on the node (never trusts the caller's claim about it). */
   getTx(hash: string): Promise<ChainTxLookup>;
 }
@@ -170,13 +209,25 @@ export async function txHashOf(txBase64: string): Promise<string> {
  * the node serialises it (`ResponseBase.Events`: `{ type, attrs: [{ key,
  * value }], pkg_path }`). Events emitted by any other package are ignored, so
  * another realm cannot forge one.
+ *
+ * The installed `@gnolang/tm2-js-client` adapter JSON-stringifies
+ * `ResponseBase.Events` (see adaptResponseBase in its adapters); the raw RPC
+ * shape has an array. Both accepted; anything else yields no events.
  */
 export function realmAuditEvents(deliver: unknown, realmPath: string): { ok: boolean; events: RealmTxEvent[] } {
   const base = (deliver as { ResponseBase?: { Error?: unknown; Events?: unknown } } | null)?.ResponseBase;
   const ok = base !== undefined && (base.Error === null || base.Error === undefined || base.Error === "");
+  let raw: unknown = base?.Events;
+  if (typeof raw === "string") {
+    try {
+      raw = raw.length > 0 ? JSON.parse(raw) : [];
+    } catch {
+      raw = [];
+    }
+  }
   const events: RealmTxEvent[] = [];
-  const raw = Array.isArray(base?.Events) ? base.Events : [];
-  for (const ev of raw as { type?: unknown; pkg_path?: unknown; attrs?: unknown }[]) {
+  const list = Array.isArray(raw) ? raw : [];
+  for (const ev of list as { type?: unknown; pkg_path?: unknown; attrs?: unknown }[]) {
     if (ev?.type !== "CampusFlowAudit" || ev.pkg_path !== realmPath || !Array.isArray(ev.attrs)) continue;
     const a = new Map<string, string>();
     for (const kv of ev.attrs as { key?: unknown; value?: unknown }[]) {
@@ -241,6 +292,21 @@ function parseJson<T>(text: string, schema: z.ZodType<T>, what: string): T | nul
   return parsed.data;
 }
 
+/** Parses a qeval JSON array of audit entries (history queries). */
+function parseAuditList(text: string): ChainAuditEntry[] {
+  if (text === "[]" || text === "") return [];
+  let v: unknown;
+  try { v = JSON.parse(text); } catch { throw new RealmUnavailableError("Unparseable history"); }
+  if (!Array.isArray(v)) throw new RealmUnavailableError("Unexpected history shape");
+  const out: ChainAuditEntry[] = [];
+  for (const item of v) {
+    const p = chainAuditEntrySchema.safeParse(item);
+    if (!p.success) throw new RealmUnavailableError("Unexpected audit shape");
+    out.push(p.data);
+  }
+  return out;
+}
+
 const COMMITMENT = /^[0-9a-f]{64}$/;
 
 export interface RealmReaderOptions {
@@ -274,6 +340,8 @@ export function createRealmReader(options: RealmReaderOptions): RealmReader {
     if (!REQUEST_ID.test(value)) throw new TypeError("Invalid request id");
     return value;
   };
+  const CODE = /^[A-Z][A-Z0-9_]{1,31}$/;
+  const isCodeValue = (value: string) => typeof value === "string" && CODE.test(value);
 
   return {
     realmPath,
@@ -318,6 +386,26 @@ export function createRealmReader(options: RealmReaderOptions): RealmReader {
       }
       return out;
     },
+    async getAccountHistory(addr, offset, limit) {
+      const off = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+      const lim = Number.isSafeInteger(limit) && limit >= 1 && limit <= 50 ? limit : 50;
+      const raw = await evaluate(`GetAccountHistory("${address(addr)}", ${off}, ${lim})`);
+      return parseAuditList(parseQevalString(raw));
+    },
+    async getDepartment(code) {
+      if (!isCodeValue(code)) return null;
+      const raw = await evaluate(`GetDepartment("${code}")`);
+      return parseJson(parseQevalString(raw), chainDepartmentSchema, "department");
+    },
+    async getService(code) {
+      if (!isCodeValue(code)) return null;
+      const raw = await evaluate(`GetService("${code}")`);
+      return parseJson(parseQevalString(raw), chainServiceSchema, "service");
+    },
+    async getStats() {
+      const raw = await evaluate("GetStats()");
+      return parseJson(parseQevalString(raw), chainStatsSchema, "stats");
+    },
     async verifyAuditChain(fromSeq, count) {
       if (!Number.isSafeInteger(fromSeq) || fromSeq < 1) return false;
       if (!Number.isSafeInteger(count) || count < 1 || count > 50) return false;
@@ -332,7 +420,7 @@ export function createRealmReader(options: RealmReaderOptions): RealmReader {
         throw new RealmUnavailableError(`gas price query failed: ${error instanceof Error ? error.message : "error"}`);
       }
     },
-    async findAuditTx(seq, height) {
+    async findAuditTx(seq, height, expectedHash) {
       if (!options.tx || !Number.isSafeInteger(seq) || seq < 1 || !Number.isSafeInteger(height) || height < 1) return null;
       let block;
       try {
@@ -343,7 +431,11 @@ export function createRealmReader(options: RealmReaderOptions): RealmReader {
       if (!block) return null;
       for (let i = 0; i < block.txs.length; i++) {
         const { ok, events } = realmAuditEvents(block.results[i], realmPath);
-        if (ok && events.some((e) => e.seq === seq)) return txHashOf(block.txs[i]);
+        if (!ok) continue;
+        const match = events.some(
+          (e) => e.seq === seq && (expectedHash === undefined || e.hash === expectedHash),
+        );
+        if (match) return txHashOf(block.txs[i]);
       }
       return null;
     },

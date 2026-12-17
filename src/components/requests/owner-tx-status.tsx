@@ -35,12 +35,12 @@ export function OwnerTxStatus({
             <dl className="grid gap-1 text-xs">
               <div className="flex justify-between gap-3"><dt className="text-ink-tertiary">Realm function</dt><dd className="font-mono text-ink">{call.func}</dd></div>
               <div className="flex justify-between gap-3"><dt className="text-ink-tertiary">Realm</dt><dd className="truncate font-mono text-ink">{call.pkgPath}</dd></div>
-              <div className="flex justify-between gap-3"><dt className="text-ink-tertiary">Network fee (max)</dt><dd className="font-mono text-ink">{stage.fee.known && stage.fee.denom === "ugnot" ? `${(stage.fee.gasFee / 1_000_000).toFixed(6)} GNOT` : "Shown by Adena"}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-ink-tertiary">Network fee (max)</dt><dd className="font-mono text-ink">{stage.fee.known ? `${(stage.fee.gasFee / 1_000_000).toFixed(6)} ${stage.fee.denom === "ugnot" ? "GNOT" : stage.fee.denom} for ${stage.fee.gasWanted.toLocaleString()} gas` : "Unavailable — nothing can be sent"}</dd></div>
             </dl>
           )}
           <p className="text-xs text-ink-secondary">Nothing changes until the realm records this transaction. Private details stay off chain; only a commitment is sent.</p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" leadingIcon={<Wallet className="size-4" />} onClick={onSign}>{verb} with Adena</Button>
+            <Button size="sm" leadingIcon={<Wallet className="size-4" />} onClick={onSign} disabled={!stage.fee.known}>{verb} with Adena</Button>
             <Button size="sm" variant="ghost" onClick={onCancel}>Don&apos;t send</Button>
           </div>
         </div>

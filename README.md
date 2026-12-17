@@ -7,8 +7,7 @@ officers and administrators use a verified Gno wallet (Adena) as their identity.
 decisions and role changes are anchored on-chain as privacy-preserving commitments, and personal
 data stays in a private Supabase backend.
 
-**Status: Prompt 05 (wallet-first authentication, Supabase data model, private documents,
-session security).**
+**Status: private document management and local integration baseline (Prompt 06 follow-up).**
 
 What works:
 - **Sign-in.** ADR-036 challenge signing, verified on the server.
@@ -17,17 +16,33 @@ What works:
   as editable rows.
 - **Applications.** Student and staff applications use a commitment-based, chain-confirmed
   approval workflow.
-- **Private documents.** Documents sit in private buckets behind 60-second signed URLs.
-- **Permissions and tests.** One central permission layer, and a 20-case security test suite.
+- **Documents.** Private uploads through the server (PDF/JPEG/PNG, magic-byte checked, size
+  limited, SHA-256 hashed), service-specific document requirements driven by the admin-configured
+  catalogue, protected viewer (short-lived signed URLs, preview + download + metadata + status),
+  staff review statuses (accepted / needs replacement / rejected / missing evidence, private
+  notes), and removal rules (drafts/amendment only). Documents sit in private buckets behind
+  60-second signed URLs.
+- **Permissions and tests.** One central permission layer, and integration/security test suites.
+  Verified in this session: TypeScript `--noEmit` clean, ESLint clean, **328 tests in 34 files
+  passing** (PGlite with every migration applied, real secp256k1 signatures, `FakeRealm` and an
+  in-memory storage double). On Windows run tests from PowerShell: Git Bash can pass a lowercase
+  drive letter (`d:/…`), which makes Vitest load its runner twice and fail with `Vitest failed to
+  find the current suite`.
 
-What is not done yet:
+What is not done yet / not verified here:
 - **No Onyx deployment.** The realm (`chain/campusflow`) passes its tests locally and on gnodev but
   is **not deployed to Onyx**. Until `NEXT_PUBLIC_CAMPUSFLOW_REALM_PATH` points at a running realm
   (Onyx, or a local `gnodev`), nobody holds a student or staff role.
-- **Untested against live services.** The flows have not been run against a live Supabase project
-  or a real Adena wallet. Their tests use an in-process Postgres and a test-only realm double.
-- **Portals still placeholders.** The student portal's services, requests, queues and appointments
-  are not built yet (see [docs/BUILD_ROADMAP.md](docs/BUILD_ROADMAP.md)).
+- **Live runtime verification not completed in this session.** Tests use PGlite with the real SQL
+  migrations, real secp256k1 signatures, a test-only realm double and an in-memory storage double.
+  A live Supabase Storage stack, a live local `gnodev` node and the real Adena extension were not
+  started here; see [docs/DOCUMENT_MANAGEMENT.md](docs/DOCUMENT_MANAGEMENT.md),
+  [docs/SUPABASE_STORAGE_SETUP.md](docs/SUPABASE_STORAGE_SETUP.md),
+  [docs/LOCAL_GNO_RUNTIME.md](docs/LOCAL_GNO_RUNTIME.md),
+  [docs/REAL_ADENA_TESTING.md](docs/REAL_ADENA_TESTING.md) and
+  [docs/LOCAL_END_TO_END_TEST.md](docs/LOCAL_END_TO_END_TEST.md) for the exact status and steps.
+- **Portals still placeholders.** Queue, appointments and notifications remain simplified
+  (see [docs/BUILD_ROADMAP.md](docs/BUILD_ROADMAP.md)).
 
 To run the full flow you need a Supabase project with the migrations applied
 ([docs/SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md)) and the variables in `.env.example` set.
@@ -75,6 +90,11 @@ Gno.land Onyx testnet: chain ID `onyx-1`, RPC `https://rpc.onyx.testnets.gno.lan
 | [WALLET_AUTHENTICATION](docs/WALLET_AUTHENTICATION.md) | ADR-036 sign-in protocol, sessions, wallet changes |
 | [AUTH_DATA_ARCHITECTURE](docs/AUTH_DATA_ARCHITECTURE.md) | Prompt 05 design: Supabase evaluation, realm-backed roles, review workflow, storage |
 | [SUPABASE_SETUP](docs/SUPABASE_SETUP.md) | Local and hosted Supabase setup, migrations, buckets, what protects the data |
+| [DOCUMENT_MANAGEMENT](docs/DOCUMENT_MANAGEMENT.md) | Private upload pipeline, service requirement rules, viewer, staff review, removal |
+| [SUPABASE_STORAGE_SETUP](docs/SUPABASE_STORAGE_SETUP.md) | Private buckets, limits, MIME restrictions, signed URL expiry, validation status |
+| [LOCAL_GNO_RUNTIME](docs/LOCAL_GNO_RUNTIME.md) | Local `gnodev` node, realm package, RPC config, gnokey transactions, current status |
+| [REAL_ADENA_TESTING](docs/REAL_ADENA_TESTING.md) | Adena SDK adapter, the 8 checks, local-network limitation, manual checklist |
+| [LOCAL_END_TO_END_TEST](docs/LOCAL_END_TO_END_TEST.md) | The 15-step local flow with completed/incomplete status |
 | [PROMPT_05_COMPLETION](docs/PROMPT_05_COMPLETION.md) | What Prompt 05 built and tested, and student-portal integration instructions |
 | [DATA_MODEL](docs/DATA_MODEL.md) | Supabase schema, on-chain data, commitments |
 | [SECURITY_PRIVACY](docs/SECURITY_PRIVACY.md) | Threat model and standing requirements |

@@ -46,6 +46,7 @@ const enrolmentPayload = z.object({
   purpose: trimmed(300),
   deliveryMode: z.enum(["EMAIL", "PICKUP"]),
   copies: z.number().int().min(1).max(3).default(1),
+  documentIds: z.array(z.string().uuid()).max(5).default([]),
 });
 
 const clearancePayload = z.object({
@@ -59,6 +60,7 @@ const clearancePayload = z.object({
 const enquiryPayload = z.object({
   subject: trimmed(140),
   details: trimmed(2000).refine((v) => v.length >= 20, "At least 20 characters."),
+  documentIds: z.array(z.string().uuid()).max(5).default([]),
 });
 
 const collectionPayload = z.object({
@@ -67,6 +69,7 @@ const collectionPayload = z.object({
   proxyName: z.string().trim().max(200).optional(),
   deliveryAddress: z.string().trim().max(400).optional(),
   acknowledgement: z.literal(true, { message: "Please acknowledge the statement." }),
+  documentIds: z.array(z.string().uuid()).max(5).default([]),
 }).refine((v) => v.delivery !== "AUTHORISED_PROXY" || Boolean(v.proxyName), {
   message: "Name the authorised person.", path: ["proxyName"],
 }).refine((v) => v.delivery !== "POSTAL" || Boolean(v.deliveryAddress), {
@@ -83,6 +86,18 @@ export const servicePayloadSchemas = {
   GENERAL_ENQUIRY: enquiryPayload,
   DOCUMENT_COLLECTION: collectionPayload,
 } satisfies Record<RequestServiceCode, z.ZodType>;
+
+export const SERVICE_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,31}$/;
+export const SERVICE_CODE_MESSAGE = "Use 2–32 characters: A–Z, 0–9 and underscores, starting with a letter.";
+
+/**
+ * Payload schema for any service code. Services added through the
+ * administration console (CreateService) use the generic enquiry payload:
+ * the realm only sees the code and the commitment.
+ */
+export function serviceSchemaFor(code: string): z.ZodType {
+  return (servicePayloadSchemas as Record<string, z.ZodType>)[code] ?? enquiryPayload;
+}
 
 export type ServicePayload<K extends RequestServiceCode> = z.infer<typeof servicePayloadSchemas[K]>;
 
@@ -173,4 +188,20 @@ export function uiMetaFor(code: string): ServiceUIMeta | null {
   return (REQUEST_SERVICE_CODES as readonly string[]).includes(code)
     ? SERVICE_UI[code as RequestServiceCode]
     : null;
+}
+
+/** Metadata for any catalogue service, including ones added in the admin console. */
+export function serviceUiFor(code: string, db?: { name?: string; description?: string | null; eligibility?: string | null; instructions?: string | null }): ServiceUIMeta {
+  const known = uiMetaFor(code);
+  if (known) return known;
+  return {
+    code: code as RequestServiceCode,
+    title: db?.name ?? code.replaceAll("_", " ").toLowerCase(),
+    shortTitle: db?.name ?? code.replaceAll("_", " ").toLowerCase(),
+    eligibility: db?.eligibility ?? "Verified students in good standing.",
+    how: [db?.instructions ?? db?.description ?? "Complete the form and sign the on-chain registration.", "Wait for the department to review it."],
+    needsTransaction: true,
+    acceptsDocuments: false,
+    iconHint: "mail",
+  };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ACCESS_STATES,
+  PERMISSION_MATRIX,
   PORTAL_ACCESS,
   can,
   canGrantRole,
@@ -66,6 +67,33 @@ describe("permission matrix", () => {
     expect(can("INSTITUTION_ADMIN", "staff:grant")).toBe(true);
     expect(can("SERVICE_OFFICER", "requests:assign")).toBe(false);
     expect(can("DEPARTMENT_ADMIN", "requests:assign")).toBe(true);
+  });
+
+  it("matches the realm's request authorization: institution admins are not handlers or assigners", () => {
+    // authz.gno mustRequestHandler: SERVICE_OFFICER / DEPARTMENT_ADMIN of the department only.
+    // mustDepartmentAdminOf (AssignRequest/UnassignRequest): DEPARTMENT_ADMIN only.
+    for (const permission of [
+      "requests:transition",
+      "requests:assign",
+      "documents:review:assigned",
+    ] as const) {
+      expect(can("INSTITUTION_ADMIN", permission), permission).toBe(false);
+    }
+    expect(can("INSTITUTION_ADMIN", "requests:read:assigned")).toBe(true);
+    expect(can("DEPARTMENT_ADMIN", "requests:transition")).toBe(true);
+    expect(can("DEPARTMENT_ADMIN", "requests:assign")).toBe(true);
+    // There is no claim function in the realm: the matrix has no claim permission.
+    for (const state of ACCESS_STATES) {
+      expect((PERMISSION_MATRIX[state] as readonly string[]).includes("requests:claim"), state).toBe(false);
+    }
+  });
+
+  it("does not grant department processing permissions to officers or students", () => {
+    expect(can("SERVICE_OFFICER", "requests:assign")).toBe(false);
+    expect(can("SERVICE_OFFICER", "verification:review")).toBe(false);
+    expect(can("SERVICE_OFFICER", "department:manage")).toBe(false);
+    expect(can("VERIFIED_STUDENT", "requests:read:assigned")).toBe(false);
+    expect(can("DEPARTMENT_ADMIN", "requests:read:own")).toBe(false);
   });
 });
 

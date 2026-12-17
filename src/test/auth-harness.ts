@@ -50,6 +50,11 @@ export async function createHarness(overrides: Partial<AuthDeps> = {}) {
     "select s.code, d.code as dept from service_catalogue s join departments d on d.id = s.department_id",
   );
   for (const row of services.rows) realm.serviceDepartments.set(row.code, row.dept);
+  // Departments and services also exist on the (fake) realm, as after
+  // CreateDepartment / CreateService during deployment.
+  const departments = await db.query<{ code: string }>("select code from departments order by code");
+  for (const d of departments.rows) realm.seedDepartment(d.code);
+  for (const row of services.rows) realm.seedService(row.code, row.dept);
   const memory = createMemoryStorage();
   const deps: AuthDeps = {
     store,

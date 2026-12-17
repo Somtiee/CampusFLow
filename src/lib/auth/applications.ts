@@ -5,6 +5,7 @@ import { emailDomainAllowed, verificationSubmissionSchema } from "@/lib/onboardi
 import { computeCommitment, generateCommitmentSalt } from "@/lib/security/commitment";
 import { toHex } from "@/lib/security/encoding";
 import { authorize, type StaffGrantRole } from "./authorize";
+import { apiError } from "./api-errors";
 import {
   audit,
   authenticate,
@@ -56,6 +57,15 @@ async function gasPrice(deps: AuthDeps) {
   } catch {
     return null; // Adena estimates fees itself; a missing hint isn't fatal.
   }
+}
+
+/**
+ * TX_FAILED is the one failure after which the same call may be signed again.
+ * The retry still needs the chain's current gas price (never a guessed fee),
+ * so the failure carries it the same way CHAIN_REGISTRATION_ABSENT does.
+ */
+async function txFailed(deps: AuthDeps): Promise<HandlerResult> {
+  return { status: 409, body: { ...apiError("TX_FAILED"), gasPrice: await gasPrice(deps) } };
 }
 
 /** Reads an account from the realm; maps an unreadable realm to 503. */
@@ -129,6 +139,10 @@ export async function handleSubmitVerification(deps: AuthDeps, ctx: RequestConte
       status: "PENDING",
       commitment,
       chainAction: realmCall(deps, p, kind === "STUDENT" ? "RegisterStudent" : "RegisterStaff", [commitment]),
+      // The fee is never guessed by the browser: the server attaches the
+      // chain's current gas price (null when it couldn't be read, which makes
+      // the client refuse to open the wallet).
+      gasPrice: await gasPrice(deps),
     },
   };
 }
@@ -139,7 +153,15 @@ export async function handleGetOwnApplication(deps: AuthDeps, ctx: RequestContex
   if ("result" in auth) return auth.result;
   const p = auth.principal;
   const open = p.onboarding.open;
-  if (!open) return { status: 200, body: { open: null, lastDecision: p.onboarding.lastDecision } };
+  if (!open) {
+    return {
+      status: 200,
+      body: {
+        open: null, lastDecision: p.onboarding.lastDecision,
+        departments: await ownDepartments(deps),
+      },
+    };
+  }
 
   const app = await deps.store.getApplication(open.id);
   if (!app || app.address !== p.address) return fail(404, "NOT_FOUND");
@@ -153,15 +175,46 @@ export async function handleGetOwnApplication(deps: AuthDeps, ctx: RequestContex
         createdAt: app.created_at.toISOString(),
         commitment: app.commitment,
         chainRegistered: app.chain_registered_at !== null,
+        /** The hash the server located on the node (never one the browser reported). */
+        chainRegisteredTx: app.chain_registration_tx,
         chainAction:
           app.chain_registered_at === null
             ? realmCall(deps, p, app.kind === "STUDENT" ? "RegisterStudent" : "RegisterStaff", [app.commitment])
             : null,
+        // Present with the call so an interrupted registration can be resumed
+        // without the browser guessing a fee.
+        gasPrice: app.chain_registered_at === null ? await gasPrice(deps) : null,
         documents: await deps.store.listApplicationDocuments(app.id),
+        reviewerNote: app.reviewer_note,
+        /** Present when a chain-registered application can be withdrawn locally. */
+        withdrawalAction:
+          app.chain_registered_at !== null
+            ? realmCall(deps, p, "WithdrawRegistration", [])
+            : null,
+        withdrawalGasPrice: app.chain_registered_at !== null ? await gasPrice(deps) : null,
       },
       lastDecision: p.onboarding.lastDecision,
+      // Realm-backed departments a staff applicant may pick (their code is
+      // the optional requestedDepartmentCode the department admin can review).
+      departments: await ownDepartments(deps),
     },
   };
+}
+
+/** Departments that exist on the realm (so a staff applicant can pick a valid code). */
+async function ownDepartments(deps: AuthDeps): Promise<{ code: string; name: string; active: boolean }[]> {
+  if (!deps.realm) return [];
+  try {
+    const list = await deps.store.listDepartments();
+    const out: { code: string; name: string; active: boolean }[] = [];
+    for (const d of list) {
+      const chain = await deps.realm.getDepartment(d.code);
+      out.push({ code: d.code, name: d.name, active: chain ? chain.active : false });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 // ── DELETE /api/onboarding/verification ──────────────────────────────────────
@@ -182,6 +235,13 @@ const registrationBody = z.object({ txHash: z.string().regex(TX_HASH).optional()
 /**
  * Confirms that the applicant registered on chain with exactly the
  * commitment the server issued. Reads the realm; trusts nothing else.
+ *
+ * Recovery rule (docs/TRANSACTION_INTEGRITY.md): only an authoritative realm
+ * answer may tell the client a SECOND signature is safe. That is the case
+ * when the realm holds no account for this wallet AND the browser reported no
+ * transaction hash. A reported hash means the transaction may still be in
+ * flight, so its absence is a "wait", never a resend. A hash the node holds
+ * as failed (TX_FAILED) is likewise definitive and safe to re-sign.
  */
 export async function handleConfirmRegistration(deps: AuthDeps, ctx: RequestContext, body: unknown): Promise<HandlerResult> {
   const bad = checkMutation(deps, ctx);
@@ -196,11 +256,35 @@ export async function handleConfirmRegistration(deps: AuthDeps, ctx: RequestCont
   const app = await deps.store.getApplication(p.onboarding.open.id);
   if (!app || app.address !== p.address) return fail(404, "NOT_FOUND");
 
+  // A confirmation is idempotent: the record was written only after a realm
+  // read, so a repeat (reload, second tab, retry) answers without re-reading
+  // and without touching the chain.
+  if (app.chain_registered_at !== null) {
+    return {
+      status: 200,
+      body: {
+        chainRegistered: true,
+        txHash: app.chain_registration_tx,
+        txStatus: app.chain_registration_tx ? "VERIFIED" : "UNRECONCILED",
+      },
+    };
+  }
+
   const read = await chainAccount(deps, p.address);
   if ("result" in read) return read.result;
   if (!registeredWith(read.account, app)) {
     const outcome = await reportedTxOutcome(deps, parsed.data.txHash);
-    return fail(409, outcome === "FAILED" ? "TX_FAILED" : "CHAIN_STATE_MISMATCH");
+    if (outcome === "FAILED") return txFailed(deps);
+    if (outcome === "UNAVAILABLE") return fail(503, "CHAIN_UNAVAILABLE");
+    // The realm answered and holds no account for this wallet, and no
+    // transaction was reported: signing the SAME RegisterStudent/RegisterStaff
+    // call again cannot duplicate anything (the commitment is reused and the
+    // realm rejects a second registration). Include the gas price so the
+    // client can re-sign without guessing.
+    if (read.account === null && !parsed.data.txHash) {
+      return { status: 409, body: { ...apiError("CHAIN_REGISTRATION_ABSENT"), gasPrice: await gasPrice(deps) } };
+    }
+    return fail(409, "CHAIN_STATE_MISMATCH");
   }
   let verified: boolean;
   let entry;
@@ -255,8 +339,17 @@ export async function handleGetApplication(deps: AuthDeps, ctx: RequestContext, 
       status: app.status,
       details: app.details,
       chainRegistered: app.chain_registered_at !== null,
+      chainRegistrationTx: app.chain_registration_tx,
+      reviewerAddress: app.reviewer_address,
+      reviewerNote: app.reviewer_note,
+      grantedRole: app.granted_role,
+      grantedDepartmentCode: app.granted_department_code,
+      decisionTx: app.decision_tx,
+      chainDecisionSeq: app.chain_decision_seq,
       createdAt: app.created_at.toISOString(),
+      decidedAt: app.decided_at?.toISOString() ?? null,
       documents: await deps.store.listApplicationDocuments(app.id),
+      history: await deps.store.applicationHistory(app.address),
     },
   };
 }
@@ -305,6 +398,12 @@ export async function handleDecideApplication(
   const auth = await authenticate(deps, ctx, { fresh: true });
   if ("result" in auth) return auth.result;
   const p = auth.principal;
+
+  // A staff department is optional at submission, but a reviewer may name it
+  // when approving (the realm grant needs the department code).
+  if (input.step === "prepare" && input.decision === "REJECT" && !input.note?.trim()) {
+    return fail(422, "INVALID_REQUEST", { note: "Explain the rejection to the applicant" });
+  }
 
   const app = await deps.store.getApplication(id);
   if (!app) return fail(404, "NOT_FOUND");
@@ -389,7 +488,7 @@ export async function handleDecideApplication(
   if (!entry || entry.subject !== app.address) {
     // The realm shows no decision: the application stays pending.
     const outcome = await reportedTxOutcome(deps, input.txHash);
-    return fail(409, outcome === "FAILED" ? "TX_FAILED" : "CHAIN_STATE_MISMATCH");
+    return outcome === "FAILED" ? txFailed(deps) : fail(409, "CHAIN_STATE_MISMATCH");
   }
 
   let expected: boolean;
@@ -411,7 +510,7 @@ export async function handleDecideApplication(
   }
   if (!expected) {
     const outcome = await reportedTxOutcome(deps, input.txHash);
-    return fail(409, outcome === "FAILED" ? "TX_FAILED" : "CHAIN_STATE_MISMATCH");
+    return outcome === "FAILED" ? txFailed(deps) : fail(409, "CHAIN_STATE_MISMATCH");
   }
   const tx = await correlateEntryTx(deps, entry, input.txHash);
   if (tx.status === "MISMATCH") {

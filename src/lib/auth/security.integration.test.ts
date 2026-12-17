@@ -502,7 +502,7 @@ describe("16. private document access", () => {
     const asAdmin = await handleGetDocument(h.deps, h.as(admin.token), id);
     expect(asAdmin.status).toBe(200);
     expect(h.memory.signed.every((s) => s.ttlSeconds === 60 && s.bucket === "verification-documents")).toBe(true);
-    const audits = await h.db.query<{ outcome: string }>("select outcome from access_audit_logs where resource_id = $1", [id]);
+    const audits = await h.db.query<{ outcome: string }>("select outcome from access_audit_logs where resource_id = $1 and action = 'document:read'", [id]);
     expect(audits.rows.map((r) => r.outcome)).toEqual(["ALLOWED", "ALLOWED"]);
 
     expect((await handleGetDocument(h.deps, h.as(admin.token), crypto.randomUUID())).status).toBe(404);
@@ -533,8 +533,12 @@ describe("17. student self-verification", () => {
       r: { ok: false, reason: "SELF_ACTION" },
     });
 
-    // Registration must match the server-issued commitment.
-    expect(code(await handleConfirmRegistration(h.deps, h.as(student.token), {}))).toBe("CHAIN_STATE_MISMATCH");
+    // Registration must match the server-issued commitment. Before anything
+    // is on chain, and with no reported transaction, the realm's answer is
+    // authoritative: the same call may be signed again. A reported hash means
+    // it could still be in flight, so that answer is a wait.
+    expect(code(await handleConfirmRegistration(h.deps, h.as(student.token), {}))).toBe("CHAIN_REGISTRATION_ABSENT");
+    expect(code(await handleConfirmRegistration(h.deps, h.as(student.token), { txHash: unknownTxHash() }))).toBe("CHAIN_STATE_MISMATCH");
     h.realm.register(student.signer.address, "STUDENT", commitment);
     expect((await handleConfirmRegistration(h.deps, h.as(student.token), { txHash: h.realm.lastTxHash() })).status).toBe(200);
     expect(((await handleGetOwnApplication(h.deps, h.as(student.token))).body as { open: { chainRegistered: boolean } }).open.chainRegistered).toBe(true);

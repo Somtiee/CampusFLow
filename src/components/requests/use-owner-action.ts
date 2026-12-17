@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { ApiRequestError, fetchJson } from "@/lib/http/fetch-json";
-import { feeFor, type Fee } from "@/lib/wallet/fee";
+import { feeFor, signableFee, type Fee } from "@/lib/wallet/fee";
 
 /**
  * A student's own realm transaction on a request (ResubmitRequest,
@@ -80,7 +80,10 @@ export function useOwnerAction(url: string) {
           });
           return;
         }
-        setStage({ kind: "failed", pending: null, message: error instanceof Error ? error.message : "Couldn't verify the transaction." });
+        // Anything else (a network error, a 5xx, an unexpected code) means
+        // the confirmation may or may not have reached the realm. Keep the
+        // pending action so "Check again" reconciles; never discard it.
+        setStage({ kind: "failed", pending: prepared, message: error instanceof Error ? error.message : "Couldn't verify the transaction." });
         return;
       }
     }
@@ -94,7 +97,7 @@ export function useOwnerAction(url: string) {
     setStage({ kind: "preparing" });
     try {
       const prepared = await fetchJson<OwnerPrepared>(url, { method: "POST", body: { step: "prepare", ...body } });
-      setStage({ kind: "review", prepared, fee: feeFor(prepared.gasPrice) });
+      setStage({ kind: "review", prepared, fee: feeFor(prepared.call?.func ?? "", prepared.gasPrice) });
     } catch (error) {
       setStage({
         kind: "failed", pending: null,
@@ -107,8 +110,19 @@ export function useOwnerAction(url: string) {
   const sign = useCallback(async () => {
     if (stage.kind !== "review" || !stage.prepared.call) return;
     const { prepared, fee } = stage;
+    // No safe fee (unreadable gas price or unmeasured function): never open
+    // the wallet with a guessed number. The prepared action stays pending.
+    const signable = signableFee(fee);
+    if (!signable.ok) {
+      setStage({ kind: "failed", pending: prepared, message: signable.message });
+      return;
+    }
     setStage({ kind: "signing", prepared });
-    const outcome = await wallet.doContract({ ...prepared.call!, gasFee: fee.gasFee, gasWanted: fee.gasWanted });
+    const outcome = await wallet.doContract({
+      ...prepared.call!,
+      gasFee: signable.gasFee,
+      gasWanted: signable.gasWanted,
+    });
     if (!outcome.ok) {
       if (outcome.reason !== "failed") {
         // Definitely not broadcast: release the pending action.

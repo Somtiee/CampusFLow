@@ -5,9 +5,14 @@ import type { DocumentPurpose } from "@/lib/identity/store";
  * and are reachable only through short-lived signed URLs that the server
  * issues after authorising each read. Neither URLs nor paths go on-chain.
  */
+export interface SignedUrlOptions {
+  /** Force a download with this display name (Content-Disposition: attachment). */
+  download?: string;
+}
+
 export interface DocumentStorage {
   put(bucket: string, path: string, bytes: Uint8Array, contentType: string): Promise<void>;
-  signedUrl(bucket: string, path: string, ttlSeconds: number): Promise<string>;
+  signedUrl(bucket: string, path: string, ttlSeconds: number, options?: SignedUrlOptions): Promise<string>;
   remove(bucket: string, path: string): Promise<void>;
 }
 
@@ -25,6 +30,32 @@ export const ALLOWED_TYPES = {
   "image/webp": "webp",
 } as const;
 export type AllowedMimeType = keyof typeof ALLOWED_TYPES;
+
+/** What the uploader offers: PDF, JPEG and PNG (WebP stays accepted for existing rows). */
+export const UPLOAD_ACCEPT = ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png";
+export const UPLOAD_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png"] as const;
+
+/** Client-side pre-check ceiling; the server and bucket enforce the real limit. */
+export const DEFAULT_MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Fast client-side feedback before the upload starts. The server still sniffs
+ * the actual bytes: a renamed file that passes this check is rejected there.
+ */
+export function precheckUploadFile(file: { name: string; type: string; size: number }, maxBytes = DEFAULT_MAX_DOCUMENT_BYTES):
+  | { ok: true }
+  | { ok: false; code: "FILE_TOO_LARGE" | "UNSUPPORTED_FILE_TYPE"; message: string } {
+  if (file.size <= 0) return { ok: false, code: "UNSUPPORTED_FILE_TYPE", message: "This file is empty." };
+  if (file.size > maxBytes) return { ok: false, code: "FILE_TOO_LARGE", message: `That file is too large. The limit is ${formatBytes(maxBytes)}.` };
+  const type = (file.type || "").toLowerCase();
+  const ext = file.name.toLowerCase().split(".").pop() ?? "";
+  const allowedExt = ["pdf", "jpg", "jpeg", "png"].includes(ext);
+  const allowedType = type === "" || (UPLOAD_MIME_TYPES as readonly string[]).includes(type);
+  if (!allowedExt || !allowedType) {
+    return { ok: false, code: "UNSUPPORTED_FILE_TYPE", message: "Upload a PDF, JPEG or PNG file." };
+  }
+  return { ok: true };
+}
 
 const startsWith = (bytes: Uint8Array, signature: readonly number[], offset = 0) =>
   bytes.length >= offset + signature.length && signature.every((b, i) => bytes[offset + i] === b);
@@ -57,4 +88,10 @@ export function objectPathFor(owner: string, id: string, mime: AllowedMimeType):
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

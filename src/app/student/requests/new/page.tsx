@@ -7,7 +7,9 @@ import { Alert } from "@/components/ui/alert";
 import { ButtonLink } from "@/components/ui/button";
 import { Card, CardBody } from "@/components/ui/card";
 import { portalPrincipal } from "@/lib/auth/portal";
-import { REQUEST_SERVICE_CODES, type RequestServiceCode } from "@/lib/services/catalogue";
+import { SERVICE_CODE_PATTERN, type RequestServiceCode } from "@/lib/services/catalogue";
+import { documentRequirementsFromUnknown } from "@/lib/services/requirements";
+import { getIdentityStore } from "@/lib/identity/server";
 
 export const metadata: Metadata = { title: "New request" };
 
@@ -19,7 +21,15 @@ export default async function NewRequestPage({
   const principal = await portalPrincipal("student");
   if (!principal) return null;
   const { service } = await searchParams;
-  const code = REQUEST_SERVICE_CODES.find((c) => c === service) as RequestServiceCode | undefined;
+  const code = service && SERVICE_CODE_PATTERN.test(service) ? (service as RequestServiceCode) : undefined;
+  // The service must be active in the catalogue (and, via the realm, accepting requests).
+  // The admin-configured catalogue is also the authority on required evidence.
+  const services = code
+    ? await getIdentityStore().listServices().then((rows) => rows, () => null)
+    : null;
+  const active = code ? services?.some((r) => r.code === code) ?? false : false;
+  const chosen = code ? services?.find((r) => r.code === code) : undefined;
+  const requirements = documentRequirementsFromUnknown(chosen);
 
   if (principal.accessState !== "VERIFIED_STUDENT") {
     return (
@@ -32,7 +42,7 @@ export default async function NewRequestPage({
     );
   }
 
-  if (!code) {
+  if (!code || active === false) {
     return (
       <>
         <PageHeader
@@ -62,7 +72,7 @@ export default async function NewRequestPage({
           </ButtonLink>
         }
       />
-      <SubmissionWizard serviceCode={code} />
+      <SubmissionWizard serviceCode={code} requirements={requirements} />
     </>
   );
 }

@@ -84,7 +84,7 @@ async function act(token: string, id: string, body: Record<string, unknown>) {
   const txHash = h.realm.lastTxHash(); // what Adena returns for the broadcast
   const c = await handleStaffAction(h.deps, h.as(token), id, { step: "confirm", actionId: prepared.actionId, txHash });
   expect(c.status, JSON.stringify(c.body)).toBe(200);
-  return { prepared, confirmed: c.body as { status: string; chainSeq: number; auditEntry: { actor: string; action: string } }, txHash };
+  return { prepared, confirmed: c.body as { status: string; chainSeq: number; auditEntry: { actor: string; action: string; target?: string; subject?: string } }, txHash };
 }
 
 const dbRequest = async (id: string) =>
@@ -141,7 +141,17 @@ describe("4–5. assignment", { timeout: 120_000 }, () => {
     const { id } = await anchoredRequest(t.student);
     const { prepared, confirmed } = await act(t.registryAdmin.token, id, { action: "ASSIGN", officer: t.officerA.signer.address });
     expect(prepared.call).toMatchObject({ func: "AssignRequest", args: [id, t.officerA.signer.address], caller: t.registryAdmin.signer.address });
-    expect(confirmed.auditEntry).toMatchObject({ action: "ASSIGN", actor: t.registryAdmin.signer.address });
+    // The realm's ASSIGN audit entry names BOTH wallets: the acting
+    // administrator (actor) and the target officer (target).
+    expect(confirmed.auditEntry).toMatchObject({
+      action: "ASSIGN", actor: t.registryAdmin.signer.address, target: t.officerA.signer.address, subject: id,
+    });
+    // The projection stores the same attribution: actor and chain_target.
+    const activity = await h.db.query<{ actor_address: string; chain_actor: string; chain_target: string }>(
+      "select actor_address, chain_actor, chain_target from request_activity where request_id = $1 and action = 'ASSIGN'", [id]);
+    expect(activity.rows).toEqual([
+      { actor_address: t.registryAdmin.signer.address, chain_actor: t.registryAdmin.signer.address, chain_target: t.officerA.signer.address },
+    ]);
 
     expect((await dbRequest(id)).assignee_address).toBe(t.officerA.signer.address);
     const assignment = await h.db.query<{ officer_address: string; assigned_by: string; unassigned_at: string | null; dept: string }>(
